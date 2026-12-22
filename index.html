@@ -246,7 +246,7 @@
         <button id="btn-more-menu" class="p-2 rounded-lg text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition" title="More Options">
           <i data-lucide="more-horizontal" class="w-4 h-4"></i>
         </button>
-        <div id="more-menu-dropdown" class="hidden absolute right-0 top-10 w-60 bg-white border border-slate-200 rounded-xl shadow-lg py-1.5 z-50 text-sm">
+        <div id="more-menu-dropdown" class="hidden absolute right-0 top-10 w-60 bg-white border border-slate-200 rounded-xl shadow-lg py-1.5 z-[2000] text-sm">
           <button id="menu-my-itineraries" class="w-full px-3.5 py-2 text-left hover:bg-slate-50 flex items-center gap-2.5 text-slate-700">
             <i data-lucide="briefcase" class="w-4 h-4 text-slate-400"></i> My Itineraries
           </button>
@@ -406,7 +406,7 @@
       <!-- Quick Prompt Suggestions -->
       <div class="px-3 pb-2 flex flex-wrap gap-1.5 shrink-0">
         <button class="quick-ai-prompt shrink-0 px-2.5 py-1 rounded-full border border-slate-200 bg-white hover:bg-brand-50 hover:border-brand-500 text-[11px] text-slate-700 transition" data-prompt="Include Nilgiri toy train and optimize all routes">
-          + Toy train &amp; optimize
+          + Optimize routes
         </button>
         <button class="quick-ai-prompt shrink-0 px-2.5 py-1 rounded-full border border-slate-200 bg-white hover:bg-brand-50 hover:border-brand-500 text-[11px] text-slate-700 transition" data-prompt="Keep pace relaxed and prefer nature & lakes">
           Relaxed nature pace
@@ -419,7 +419,7 @@
       <!-- Input Box -->
       <form id="ai-chat-form" class="p-3 border-t border-slate-200 bg-white shrink-0">
         <div class="flex items-end gap-2 bg-slate-50 border border-slate-200 rounded-xl p-1.5 focus-within:border-brand-600 focus-within:ring-2 focus-within:ring-brand-100 transition">
-          <textarea id="ai-chat-input" rows="2" placeholder="Ask AI: e.g. 'Add Chembra Peak to Day 4' or 'Set relaxed pace'..." class="flex-1 bg-transparent text-xs px-2 py-1 resize-none focus:outline-none text-slate-800 placeholder-slate-400"></textarea>
+          <textarea id="ai-chat-input" rows="2" placeholder="Ask AI: e.g. 'Plan my 3-day trip' or 'Set relaxed pace'..." class="flex-1 bg-transparent text-xs px-2 py-1 resize-none focus:outline-none text-slate-800 placeholder-slate-400"></textarea>
           <button type="submit" class="w-8 h-8 rounded-lg bg-brand-700 hover:bg-brand-800 text-white flex items-center justify-center shrink-0 transition" title="Send instruction">
             <i data-lucide="send" class="w-3.5 h-3.5"></i>
           </button>
@@ -431,25 +431,25 @@
     <section id="pane-plan" class="flex flex-col flex-1 min-w-0 bg-slate-50 min-h-0">
       <!-- Primary Center Tabs -->
       <div class="bg-white border-b border-slate-200 px-3 sm:px-4 flex items-center gap-1 overflow-x-auto custom-scroll shrink-0">
-        <button data-center-tab="itinerary" class="center-tab-btn shrink-0 px-1.5 py-2.5 text-[10.5px] font-semibold border-b-2 border-brand-700 text-brand-700 flex items-center gap-1">
+        <button data-center-tab="itinerary" class="center-tab-btn shrink-0 px-1 py-2.5 text-[10px] font-semibold border-b-2 border-brand-700 text-brand-700 flex items-center gap-1">
           <i data-lucide="calendar-days" class="w-3.5 h-3.5"></i> Itinerary
         </button>
-        <button data-center-tab="ideas" class="center-tab-btn shrink-0 px-1.5 py-2.5 text-[10.5px] font-medium border-b-2 border-transparent text-slate-600 hover:text-slate-900 flex items-center gap-1">
+        <button data-center-tab="ideas" class="center-tab-btn shrink-0 px-1 py-2.5 text-[10px] font-medium border-b-2 border-transparent text-slate-600 hover:text-slate-900 flex items-center gap-1">
           <i data-lucide="compass" class="w-3.5 h-3.5"></i> Explore
         </button>
-        <button data-center-tab="messages" class="center-tab-btn shrink-0 px-1.5 py-2.5 text-[10.5px] font-medium border-b-2 border-transparent text-slate-600 hover:text-slate-900 flex items-center gap-1">
+        <button data-center-tab="messages" class="center-tab-btn shrink-0 px-1 py-2.5 text-[10px] font-medium border-b-2 border-transparent text-slate-600 hover:text-slate-900 flex items-center gap-1">
           <i data-lucide="message-circle" class="w-3.5 h-3.5"></i> Messages
         </button>
-        <button data-center-tab="bookings" class="center-tab-btn shrink-0 px-1.5 py-2.5 text-[10.5px] font-medium border-b-2 border-transparent text-slate-600 hover:text-slate-900 flex items-center gap-1">
+        <button data-center-tab="bookings" class="center-tab-btn shrink-0 px-1 py-2.5 text-[10px] font-medium border-b-2 border-transparent text-slate-600 hover:text-slate-900 flex items-center gap-1">
           <i data-lucide="ticket" class="w-3.5 h-3.5"></i> Bookings
         </button>
-        <button data-center-tab="budget" class="center-tab-btn shrink-0 px-1.5 py-2.5 text-[10.5px] font-medium border-b-2 border-transparent text-slate-600 hover:text-slate-900 flex items-center gap-1">
+        <button data-center-tab="budget" class="center-tab-btn shrink-0 px-1 py-2.5 text-[10px] font-medium border-b-2 border-transparent text-slate-600 hover:text-slate-900 flex items-center gap-1">
           <i data-lucide="wallet" class="w-3.5 h-3.5"></i> Budget
         </button>
-        <button data-center-tab="checklist" class="center-tab-btn shrink-0 px-1.5 py-2.5 text-[10.5px] font-medium border-b-2 border-transparent text-slate-600 hover:text-slate-900 flex items-center gap-1">
+        <button data-center-tab="checklist" class="center-tab-btn shrink-0 px-1 py-2.5 text-[10px] font-medium border-b-2 border-transparent text-slate-600 hover:text-slate-900 flex items-center gap-1">
           <i data-lucide="check-square" class="w-3.5 h-3.5"></i> Checklist
         </button>
-        <button data-center-tab="members" class="center-tab-btn shrink-0 px-1.5 py-2.5 text-[10.5px] font-medium border-b-2 border-transparent text-slate-600 hover:text-slate-900 flex items-center gap-1">
+        <button data-center-tab="members" class="center-tab-btn shrink-0 px-1 py-2.5 text-[10px] font-medium border-b-2 border-transparent text-slate-600 hover:text-slate-900 flex items-center gap-1">
           <i data-lucide="users" class="w-3.5 h-3.5"></i> Members
         </button>
       </div>
@@ -477,7 +477,7 @@
       </div>
 
       <!-- Explicit height Leaflet container -->
-      <div id="leaflet-map" class="flex-1 w-full" style="min-height: 360px;"></div>
+      <div id="leaflet-map" style="z-index:1" class="flex-1 w-full" style="min-height: 360px;"></div>
 
       <!-- Route Summary Bar -->
       <div id="map-route-summary" class="bg-white border-t border-slate-200 px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs shrink-0">
@@ -492,12 +492,12 @@
   </main>
 
   <!-- MODAL ROOT -->
-  <div id="modal-root" class="hidden fixed inset-0 z-50 flex items-center justify-center p-4 modal-backdrop">
+  <div id="modal-root" class="hidden fixed inset-0 z-[9999] flex items-center justify-center p-4 modal-backdrop">
     <div id="modal-card" class="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-lg max-h-[88vh] flex flex-col overflow-hidden"></div>
   </div>
 
   <!-- TOAST CONTAINER -->
-  <div id="toast-root" class="fixed bottom-4 left-1/2 -translate-x-1/2 z-50 flex flex-col gap-2 pointer-events-none"></div>
+  <div id="toast-root" class="fixed bottom-4 left-1/2 -translate-x-1/2 z-[10000] flex flex-col gap-2 pointer-events-none"></div>
 
   <script>
     // =========================================================================
@@ -1016,6 +1016,19 @@
       root.classList.remove('hidden');
       if (window.lucide) lucide.createIcons();
       if (typeof raWatchActiveTrip === 'function') raWatchActiveTrip();
+      if (state.activePage !== 'landing' && typeof mapInstance !== 'undefined' && mapInstance) {
+        setTimeout(() => {
+          try {
+            mapInstance.invalidateSize();
+            const _t = getTrip();
+            if (_t && totalPlacesCount(_t) === 0 && _t.days && _t.days[0]) {
+              const _dName = (_t.days[0].destinationName || '').toLowerCase();
+              const _hub = INDIA_HUBS.find(h => h.name.toLowerCase() === _dName);
+              if (_hub) mapInstance.setView([_hub.lat, _hub.lng], 11);
+            }
+          } catch (e) {}
+        }, 220);
+      }
     }
     function closeModal() {
       document.getElementById('modal-root').classList.add('hidden');
@@ -1373,7 +1386,7 @@
     function renderCenterTabs() {
       document.querySelectorAll('.center-tab-btn').forEach(btn => {
         const active = btn.dataset.centerTab === state.centerTab;
-        btn.className = `center-tab-btn shrink-0 px-1.5 py-2.5 text-[10.5px] border-b-2 flex items-center gap-1 transition ${active ? 'font-semibold border-brand-700 text-brand-700' : 'font-medium border-transparent text-slate-600 hover:text-slate-900'}`;
+        btn.className = `center-tab-btn shrink-0 px-1 py-2.5 text-[10px] border-b-2 flex items-center gap-1 transition ${active ? 'font-semibold border-brand-700 text-brand-700' : 'font-medium border-transparent text-slate-600 hover:text-slate-900'}`;
       });
       const container = document.getElementById('center-content');
       if (state.centerTab === 'itinerary') renderItineraryTab(container);
@@ -2382,7 +2395,7 @@
           <div class="flex-1 flex flex-col min-w-0">
             <div class="px-4 py-2.5 border-b border-slate-100 flex items-center justify-between">
               <div class="text-xs font-bold text-slate-900 truncate">${escapeHtml(activeTitle)}</div>
-              <span class="text-[11px] text-slate-400 shrink-0">${trip.members.length} members</span>
+              <span class="text-[11px] text-slate-400 shrink-0">${trip.members.length} ${trip.members.length === 1 ? 'member' : 'members'}</span>
             </div>
             <div id="msg-scroll-area" class="flex-1 overflow-y-auto custom-scroll p-3.5 space-y-2.5 max-h-[320px]">
               ${threadMsgs.length === 0 ? `<div class="py-12 text-center text-xs text-slate-400">No messages yet. Say hello to start coordinating!</div>` :
@@ -2674,7 +2687,7 @@
                     <h3 class="text-sm font-bold text-slate-900 truncate">${escapeHtml(t.title)}</h3>
                     <span class="px-2 py-0.5 rounded-full bg-brand-50 text-brand-700 text-[10px] font-bold shrink-0 capitalize">${escapeHtml(t.status)}</span>
                   </div>
-                  <div class="text-xs text-slate-500">${t.days.length} days · ${totalPlacesCount(t)} places · ${t.members.length} members</div>
+                  <div class="text-xs text-slate-500">${t.days.length} days · ${totalPlacesCount(t)} places · ${t.members.length} ${t.members.length === 1 ? 'member' : 'members'}</div>
                 </div>
               </button>`;
           }).join('');
@@ -2796,7 +2809,7 @@
             <div class="text-lg font-bold text-slate-900 mt-0.5">₹${total.toLocaleString('en-IN')}</div>
           </div>
           <div class="bg-white border border-slate-200 rounded-xl p-3">
-            <div class="text-[11px] text-slate-500 font-medium">Equal Split (${trip.members.length} members)</div>
+            <div class="text-[11px] text-slate-500 font-medium">Equal Split (${trip.members.length} ${trip.members.length === 1 ? 'member' : 'members'})</div>
             <div class="text-lg font-bold text-brand-700 mt-0.5">₹${Math.round(perPerson).toLocaleString('en-IN')} / person</div>
           </div>
           <div class="bg-white border border-slate-200 rounded-xl p-3 flex items-center justify-center">
@@ -2889,7 +2902,7 @@
             <div class="h-full bg-brand-600 transition-all" style="width:${pct}%"></div>
           </div>
           <form id="checklist-form" class="flex gap-2">
-            <input id="checklist-input" type="text" placeholder="Add checklist item (e.g. Mudumalai safari permit)..." class="flex-1 px-3 py-1.5 rounded-lg border border-slate-200 text-xs focus:outline-none focus:border-brand-600" />
+            <input id="checklist-input" type="text" placeholder="Add checklist item (e.g. Hotel confirmation, power bank, ID proof)..." class="flex-1 px-3 py-1.5 rounded-lg border border-slate-200 text-xs focus:outline-none focus:border-brand-600" />
             <button type="submit" class="px-3 py-1.5 rounded-lg bg-brand-700 hover:bg-brand-800 text-white text-xs font-semibold transition">Add</button>
           </form>
           <div class="space-y-1.5 pt-1">
