@@ -1,0 +1,14 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Starter rules for testing with friends.
+    // Before public launch, tighten auth checks to request.auth != null
+    // and move password verification to Firebase Auth / Cloud Functions.
+    match /profiles/{phone} {
+      allow read, write: if request.auth != null;
+    }
+    match /trips/{tripId} {
+      allow read, write: if request.auth != null;
+    }
+  }
+}
