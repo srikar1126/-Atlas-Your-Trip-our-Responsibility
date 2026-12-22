@@ -1,6 +1,6 @@
-# Atlas — Complete VS Code Project (Live Mode Only)
+# Atlas — Complete VS Code Project 
 
-**Demo Mode has been completely removed.** Atlas runs with real Firebase SMS OTP and real-time Firestore group sync across phones.
+** Atlas runs with real Firebase SMS OTP and real-time Firestore group sync across phones.
 
 ## Folder Structure
 - `index.html` — Complete Atlas app (UI, maps, Explore discovery, AI planner, Budget, Bookings, Checklist, Members, Messages, Live Sync).
