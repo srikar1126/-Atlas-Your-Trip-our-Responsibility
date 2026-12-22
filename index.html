@@ -59,6 +59,17 @@
       .no-print { display: none !important; }
       body { background: #fff; }
     }
+
+    /* Optional Dark Theme (toggled via header Sun/Moon button; default = Light) */
+    html.dark body { background: #0f172a !important; color: #f1f5f9 !important; }
+    html.dark header, html.dark .bg-white { background-color: #1e293b !important; color: #f1f5f9 !important; }
+    html.dark .bg-slate-50 { background-color: #0f172a !important; }
+    html.dark .bg-slate-100 { background-color: #334155 !important; }
+    html.dark .border-slate-200, html.dark .border-slate-100, html.dark .border-slate-300 { border-color: #334155 !important; }
+    html.dark .text-slate-900, html.dark .text-slate-800 { color: #f8fafc !important; }
+    html.dark .text-slate-700, html.dark .text-slate-600 { color: #cbd5e1 !important; }
+    html.dark .text-slate-500, html.dark .text-slate-400 { color: #94a3b8 !important; }
+    html.dark input, html.dark select, html.dark textarea { background-color: #0f172a !important; color: #f8fafc !important; border-color: #475569 !important; }
   </style>
 
   <!-- Firebase SDK (Real SMS OTP & Cloud Sync). Works automatically once you paste your keys below! -->
@@ -109,7 +120,7 @@
       clearTimeout(window.RA_SYNC.timer);
       window.RA_SYNC.timer = setTimeout(() => {
         raCloudSyncTrip(trip);
-      }, 450);
+      }, 80);
     }
 
     async function raCloudSyncTrip(trip) {
@@ -173,41 +184,54 @@
         delete remoteTrip._lastClientId;
         delete remoteTrip.updatedAt;
         if (!remoteTrip.members) remoteTrip.members = [];
-        if (state.userProfile) {
-          const already = remoteTrip.members.some(m => (state.userProfile.uid && m.uid === state.userProfile.uid) || (state.userProfile.email && m.email === state.userProfile.email) || (state.userProfile.phone && m.phone === state.userProfile.phone) || m.name === state.userProfile.name);
-          if (!already) {
-            remoteTrip.members.push({
-              id: 'm_' + (state.userProfile.uid || state.userProfile.phone || Date.now()),
-              uid: state.userProfile.uid || '',
-              email: state.userProfile.email || '',
-              name: state.userProfile.name,
-              initials: state.userProfile.initials || 'TR',
-              phone: state.userProfile.phone || '',
-              role: 'Editor',
-              color: state.userProfile.color || '#0f766e',
-              online: true
-            });
-            if (!remoteTrip.messages) remoteTrip.messages = [];
-            remoteTrip.messages.push({
-              id: 'msg_' + Date.now(),
-              thread: 'group',
-              senderId: 'm_' + (state.userProfile.phone || Date.now()),
-              text: `${state.userProfile.name} joined the trip!`,
-              time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-            });
-          }
+        const p = state.userProfile;
+        const already = p && remoteTrip.members.some(m => (p.uid && m.uid === p.uid) || (p.email && m.email === p.email) || (p.phone && m.phone === p.phone) || m.name === p.name);
+        if (already) {
+          const idx = state.trips.findIndex(t => t.id === remoteTrip.id);
+          if (idx >= 0) state.trips[idx] = remoteTrip; else state.trips.unshift(remoteTrip);
+          state.activeTripId = remoteTrip.id; state.activePage = 'workspace';
+          window.RA_PENDING_JOIN_CODE = null; try { sessionStorage.removeItem('ra_pending_join'); } catch (e) {}
+          saveState(); renderAll();
+          showToast(`Opened "${remoteTrip.title}"`, 'success');
+          return;
         }
-        const idx = state.trips.findIndex(t => t.id === remoteTrip.id);
-        if (idx >= 0) state.trips[idx] = remoteTrip;
-        else state.trips.unshift(remoteTrip);
-        state.activeTripId = remoteTrip.id;
-        state.activePage = 'workspace';
-        try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch (e) {}
-        if (state.userProfile) await raCloudSyncTrip(remoteTrip);
-        if (typeof renderAll === 'function') renderAll();
-        window.RA_PENDING_JOIN_CODE = null;
-        try { sessionStorage.removeItem('ra_pending_join'); } catch (e) {}
-        if (typeof showToast === 'function') showToast(`Joined "${remoteTrip.title}"!`, 'success');
+        openModal(`
+          <div class="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between">
+            <h3 class="text-sm font-bold text-slate-900">Trip Invitation</h3>
+            <button onclick="closeModal()" class="p-1 rounded-lg hover:bg-slate-100"><i data-lucide="x" class="w-4 h-4"></i></button>
+          </div>
+          <div class="p-5 space-y-3 text-xs">
+            <div class="p-3.5 rounded-xl bg-brand-50 border border-brand-200 space-y-1">
+              <div class="text-sm font-bold text-slate-900">${escapeHtml(remoteTrip.title || 'Atlas Trip')}</div>
+              <div class="text-slate-600">${(remoteTrip.days || []).length} days · Start: ${escapeHtml(remoteTrip.startDate || 'Flexible')} · ${remoteTrip.members.length} ${remoteTrip.members.length === 1 ? 'member' : 'members'}</div>
+              <div class="text-[11px] text-brand-800">Organizer: ${escapeHtml(remoteTrip.members[0]?.name || 'Trip Organizer')}</div>
+            </div>
+            <p class="text-slate-500">Accepting adds you only to this trip (not other trips).</p>
+            <div class="flex gap-2 pt-1">
+              <button id="btn-inv-decline" class="flex-1 py-2.5 rounded-lg border border-red-200 text-red-600 hover:bg-red-50 font-semibold transition">Decline</button>
+              <button id="btn-inv-accept" class="flex-1 py-2.5 rounded-lg bg-brand-700 hover:bg-brand-800 text-white font-semibold transition">Accept &amp; Join</button>
+            </div>
+          </div>`);
+        document.getElementById('btn-inv-accept').addEventListener('click', async () => {
+          const mid = 'm_' + (p.uid || p.phone || Date.now());
+          remoteTrip.members.push({ id: mid, uid: p.uid || '', email: p.email || '', name: p.name, initials: p.initials || 'TR', phone: p.phone || '', role: 'Editor', color: p.color || '#0f766e', online: true });
+          if (!remoteTrip.messages) remoteTrip.messages = [];
+          remoteTrip.messages.push({ id: 'msg_' + Date.now(), thread: 'group', senderId: mid, senderUid: p.uid || '', senderEmail: p.email || '', senderName: p.name, senderInitials: p.initials || 'TR', text: `${p.name} joined the trip!`, time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) });
+          const idx = state.trips.findIndex(t => t.id === remoteTrip.id);
+          if (idx >= 0) state.trips[idx] = remoteTrip; else state.trips.unshift(remoteTrip);
+          state.activeTripId = remoteTrip.id; state.activePage = 'workspace';
+          window.RA_PENDING_JOIN_CODE = null; try { sessionStorage.removeItem('ra_pending_join'); } catch (e) {}
+          await raCloudSyncTrip(remoteTrip);
+          saveState(); closeModal(); renderAll();
+          showToast(`Joined "${remoteTrip.title}"!`, 'success');
+        });
+        document.getElementById('btn-inv-decline').addEventListener('click', async () => {
+          if (!remoteTrip.messages) remoteTrip.messages = [];
+          remoteTrip.messages.push({ id: 'msg_' + Date.now(), thread: 'group', senderId: 'sys', senderName: 'Atlas', senderInitials: 'AT', text: `${p.name} declined the trip invitation.`, time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) });
+          await raCloudSyncTrip(remoteTrip);
+          window.RA_PENDING_JOIN_CODE = null; try { sessionStorage.removeItem('ra_pending_join'); } catch (e) {}
+          closeModal(); showToast('Invitation declined');
+        });
       } catch (e) {
         console.warn('Join by invite code failed:', e);
         if (typeof showToast === 'function') showToast('Could not join trip — sign in first and retry', 'error');
@@ -251,6 +275,7 @@
       <button id="btn-share" class="p-2 rounded-lg text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition" title="Share & Collaborate">
         <i data-lucide="share-2" class="w-4 h-4"></i>
       </button>
+      <button id="btn-theme-toggle" class="p-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 transition" title="Toggle Dark / Light theme" aria-label="Toggle theme"><i id="theme-icon" data-lucide="moon" class="w-4 h-4"></i></button>
       <button id="btn-auth-profile" class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 transition ml-0.5" title="Profile & Sign In">
         <i data-lucide="user-circle" class="w-3.5 h-3.5 text-brand-700"></i><span id="auth-btn-label" class="hidden sm:inline">Sign In</span>
       </button>
@@ -429,7 +454,7 @@
       </div>
 
       <!-- Input Box -->
-      <form id="ai-chat-form" class="p-3 border-t border-slate-200 bg-white shrink-0">
+      <form id="ai-chat-form" class="p-3 border-t border-slate-200 bg-white shrink-0 sticky bottom-0 z-10">
         <div class="flex items-end gap-2 bg-slate-50 border border-slate-200 rounded-xl p-1.5 focus-within:border-brand-600 focus-within:ring-2 focus-within:ring-brand-100 transition">
           <textarea id="ai-chat-input" rows="2" placeholder="Ask AI: e.g. 'Plan my 3-day trip' or 'Set relaxed pace'..." class="flex-1 bg-transparent text-xs px-2 py-1 resize-none focus:outline-none text-slate-800 placeholder-slate-400"></textarea>
           <button type="submit" class="w-8 h-8 rounded-lg bg-brand-700 hover:bg-brand-800 text-white flex items-center justify-center shrink-0 transition" title="Send instruction">
@@ -1123,7 +1148,13 @@
 
     function buildGoogleMapsUrl(day) {
       const pts = [];
-      if (day.stay && Number.isFinite(day.stay.lat)) pts.push(`${day.stay.lat},${day.stay.lng}`);
+      const trip = getTrip();
+      const userLoc = (trip && trip.liveLocations && trip.liveLocations.m1 && trip.liveLocations.m1.sharing) ? trip.liveLocations.m1 : state.userGeo;
+      if (userLoc && Number.isFinite(userLoc.lat) && Number.isFinite(userLoc.lng)) {
+        pts.push(`${userLoc.lat},${userLoc.lng}`);
+      } else if (day.stay && Number.isFinite(day.stay.lat)) {
+        pts.push(`${day.stay.lat},${day.stay.lng}`);
+      }
       day.places.forEach(p => pts.push(`${p.lat},${p.lng}`));
       if (day.stay && day.stay.returnToStay && day.places.length > 0) pts.push(`${day.stay.lat},${day.stay.lng}`);
       if (pts.length === 0) return null;
@@ -1259,7 +1290,32 @@
           } catch (e) { console.warn('Profile sync skipped:', e); }
         }
         state.userProfile = profile;
-        state.trips.forEach(t => { if (t.members && t.members[0] && t.members[0].id === 'm1') { t.members[0].name = profile.name; t.members[0].initials = profile.initials; } });
+        const userKey = `${STORAGE_KEY}_${user.uid}`;
+        let userTrips = null;
+        try {
+          const raw = localStorage.getItem(userKey);
+          if (raw) {
+            const parsed = JSON.parse(raw);
+            if (Array.isArray(parsed.trips)) userTrips = parsed.trips;
+          }
+        } catch (e) {}
+        if (window.RA_FIREBASE && window.RA_FIREBASE.enabled && window.RA_FIREBASE.db) {
+          try {
+            const snap = await window.RA_FIREBASE.db.collection('trips').get();
+            const cloudMine = [];
+            snap.forEach(doc => {
+              const d = doc.data();
+              if (!d || !Array.isArray(d.members)) return;
+              const isMem = d.members.some(m => (user.uid && m.uid === user.uid) || (user.email && m.email === user.email) || (profile.phone && m.phone === profile.phone));
+              if (isMem) { delete d._lastClientId; delete d.updatedAt; cloudMine.push(d); }
+            });
+            if (cloudMine.length > 0) userTrips = cloudMine;
+          } catch (e) {}
+        }
+        state.trips = Array.isArray(userTrips) ? userTrips : [];
+        state.activeTripId = state.trips[0]?.id || null;
+        state.activePage = 'landing';
+        try { localStorage.setItem(userKey, JSON.stringify(state)); } catch (e) {}
         saveState(); closeModal(); renderAll();
         try {
           const pending = window.RA_PENDING_JOIN_CODE || sessionStorage.getItem('ra_pending_join') || new URLSearchParams(window.location.search).get('join');
@@ -1285,28 +1341,42 @@
       });
 
       // 1-Click Google Sign-In (100% Free Forever)
-      document.getElementById('btn-google-signin').addEventListener('click', async () => {
+      let _googleBusy = false;
+      document.getElementById('btn-google-signin').addEventListener('click', async (ev) => {
         if (!fbReady) { showToast('Add your keys to firebase-config.js first', 'error'); return; }
+        if (_googleBusy) return;
+        _googleBusy = true;
+        const btn = ev.currentTarget;
+        btn.disabled = true; btn.classList.add('opacity-60');
         try {
           const provider = new firebase.auth.GoogleAuthProvider();
+          provider.setCustomParameters({ prompt: 'select_account' });
           const res = await window.RA_FIREBASE.auth.signInWithPopup(provider);
           await applySignedInProfile(res.user);
           showToast(`Welcome, ${state.userProfile.name}!`, 'success');
         } catch (err) {
-          showToast('Google Sign-In error: ' + (err.message || 'enable Google in Firebase Authentication'), 'error');
+          if (err.code !== 'auth/cancelled-popup-request' && err.code !== 'auth/popup-closed-by-user') {
+            showToast('Google Sign-In error: ' + (err.message || 'try again'), 'error');
+          }
+        } finally {
+          _googleBusy = false; btn.disabled = false; btn.classList.remove('opacity-60');
         }
       });
 
       // Forgot password reset email
-      document.getElementById('btn-forgot-pass').addEventListener('click', async () => {
+      document.getElementById('btn-forgot-pass').addEventListener('click', async (ev) => {
         if (!fbReady) { showToast('Add your keys to firebase-config.js first', 'error'); return; }
         const email = (document.getElementById('si-email').value || '').trim();
         if (!email) { showToast('Enter your email above first', 'error'); return; }
+        const btn = ev.currentTarget;
+        btn.disabled = true;
         try {
           await window.RA_FIREBASE.auth.sendPasswordResetEmail(email);
-          showToast('Password reset email sent!', 'success');
+          showToast('Reset link sent! Open only the latest email (check Spam too).', 'success');
         } catch (err) {
           showToast('Reset error: ' + (err.message || 'check email address'), 'error');
+        } finally {
+          setTimeout(() => { btn.disabled = false; }, 4000);
         }
       });
 
@@ -2380,7 +2450,15 @@
       const trip = getTrip();
       if (!Array.isArray(trip.messages)) trip.messages = [];
       const activeThread = state.activeMsgThread || 'group';
-      const others = trip.members.filter(m => m.id !== 'm1');
+      const myId = (() => {
+        const p = state.userProfile;
+        if (p) {
+          const hit = trip.members.find(m => (p.uid && m.uid === p.uid) || (p.email && m.email === p.email) || (p.phone && m.phone === p.phone) || (p.name && m.name === p.name));
+          if (hit) return hit.id;
+        }
+        return trip.members[0]?.id || 'm1';
+      })();
+      const others = trip.members.filter(m => m.id !== myId);
       const threadMsgs = trip.messages.filter(m => m.thread === activeThread);
       const activeTitle = activeThread === 'group'
         ? `${trip.title} Group Chat`
@@ -2415,8 +2493,10 @@
             <div id="msg-scroll-area" class="flex-1 overflow-y-auto custom-scroll p-3.5 space-y-2.5 max-h-[320px]">
               ${threadMsgs.length === 0 ? `<div class="py-12 text-center text-xs text-slate-400">No messages yet. Say hello to start coordinating!</div>` :
                 threadMsgs.map(msg => {
-                  const isMe = msg.senderId === 'm1';
-                  const sender = trip.members.find(m => m.id === msg.senderId) || { name: 'Member', initials: 'MB', color: '#64748b' };
+                  const p = state.userProfile;
+                  const isMe = (p && p.uid && msg.senderUid === p.uid) || (p && p.email && msg.senderEmail === p.email) || (msg.senderId === myId);
+                  const foundSender = trip.members.find(m => m.id === msg.senderId || (msg.senderUid && m.uid === msg.senderUid) || (msg.senderName && m.name === msg.senderName));
+                  const sender = foundSender || { name: msg.senderName || 'Trip Member', initials: msg.senderInitials || (msg.senderName || 'TM').slice(0, 2).toUpperCase(), color: '#64748b' };
                   return `
                     <div class="flex items-end gap-2 ${isMe ? 'justify-end' : 'justify-start'}">
                       ${!isMe ? `<span class="w-6 h-6 rounded-full text-[9px] font-bold text-white flex items-center justify-center shrink-0" style="background:${sender.color}">${escapeHtml(sender.initials)}</span>` : ''}
@@ -2447,8 +2527,12 @@
         const inp = container.querySelector('#trip-msg-input');
         const txt = inp.value.trim();
         if (!txt) return;
+        const meObj = state.userProfile || {};
         trip.messages.push({
-          id: uid('msg'), thread: activeThread, senderId: 'm1', text: txt,
+          id: uid('msg'), thread: activeThread, senderId: myId,
+          senderUid: meObj.uid || '', senderEmail: meObj.email || '',
+          senderName: meObj.name || 'You', senderInitials: meObj.initials || 'ME',
+          text: txt,
           time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
         });
         saveState(); renderMessagesTab(container); if (window.lucide) lucide.createIcons();
@@ -4359,7 +4443,24 @@
         saveState(); renderLandingPage();
       }));
       initMap();
-            renderAll();
+                  try {
+        if (localStorage.getItem('atlas_theme') === 'dark') document.documentElement.classList.add('dark');
+        const tBtn = document.getElementById('btn-theme-toggle');
+        const syncIcon = () => {
+          const ic = document.getElementById('theme-icon');
+          if (ic) ic.setAttribute('data-lucide', document.documentElement.classList.contains('dark') ? 'sun' : 'moon');
+          if (window.lucide) lucide.createIcons();
+        };
+        if (tBtn) {
+          syncIcon();
+          tBtn.addEventListener('click', () => {
+            document.documentElement.classList.toggle('dark');
+            try { localStorage.setItem('atlas_theme', document.documentElement.classList.contains('dark') ? 'dark' : 'light'); } catch (e) {}
+            syncIcon();
+          });
+        }
+      } catch (e) {}
+      renderAll();
       // Auto-handle ?join=INVITE_CODE links for live group collaboration
       try {
         const params = new URLSearchParams(window.location.search);
