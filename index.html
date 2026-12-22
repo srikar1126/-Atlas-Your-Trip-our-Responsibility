@@ -152,8 +152,16 @@
       }, err => console.warn('Live trip listener error:', err));
     }
 
+    window.RA_PENDING_JOIN_CODE = null;
     async function raJoinTripByCode(code) {
       if (!window.RA_FIREBASE.enabled || !window.RA_FIREBASE.db || !code) return;
+      if (!state.userProfile || !(state.userProfile.uid || state.userProfile.email || state.userProfile.phone)) {
+        window.RA_PENDING_JOIN_CODE = code;
+        try { sessionStorage.setItem('ra_pending_join', code); } catch (e) {}
+        if (typeof showToast === 'function') showToast('Sign in to join this invited trip', 'success');
+        if (typeof openAuthProfileModal === 'function') openAuthProfileModal();
+        return;
+      }
       try {
         const snap = await window.RA_FIREBASE.db.collection('trips').where('inviteCode', '==', code).limit(1).get();
         if (snap.empty) {
@@ -166,13 +174,15 @@
         delete remoteTrip.updatedAt;
         if (!remoteTrip.members) remoteTrip.members = [];
         if (state.userProfile) {
-          const already = remoteTrip.members.some(m => m.phone === state.userProfile.phone || m.name === state.userProfile.name);
+          const already = remoteTrip.members.some(m => (state.userProfile.uid && m.uid === state.userProfile.uid) || (state.userProfile.email && m.email === state.userProfile.email) || (state.userProfile.phone && m.phone === state.userProfile.phone) || m.name === state.userProfile.name);
           if (!already) {
             remoteTrip.members.push({
-              id: 'm_' + (state.userProfile.phone || Date.now()),
+              id: 'm_' + (state.userProfile.uid || state.userProfile.phone || Date.now()),
+              uid: state.userProfile.uid || '',
+              email: state.userProfile.email || '',
               name: state.userProfile.name,
               initials: state.userProfile.initials || 'TR',
-              phone: state.userProfile.phone,
+              phone: state.userProfile.phone || '',
               role: 'Editor',
               color: state.userProfile.color || '#0f766e',
               online: true
@@ -195,6 +205,8 @@
         try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch (e) {}
         if (state.userProfile) await raCloudSyncTrip(remoteTrip);
         if (typeof renderAll === 'function') renderAll();
+        window.RA_PENDING_JOIN_CODE = null;
+        try { sessionStorage.removeItem('ra_pending_join'); } catch (e) {}
         if (typeof showToast === 'function') showToast(`Joined "${remoteTrip.title}"!`, 'success');
       } catch (e) {
         console.warn('Join by invite code failed:', e);
@@ -212,7 +224,7 @@
         <span class="w-8 h-8 rounded-xl bg-brand-700 text-white flex items-center justify-center shadow-sm">
           <i data-lucide="compass" class="w-4.5 h-4.5"></i>
         </span>
-        <span class="font-bold text-sm tracking-tight text-slate-900 hidden sm:inline">Atlas</span><span id="ra-live-badge" class="hidden items-center gap-1 ml-1 px-1.5 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-[10px] font-semibold text-emerald-700"><span class="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span>Live</span>
+        <span class="font-bold text-sm tracking-tight text-slate-900 hidden sm:inline">Atlas</span>
       </button>
 
     </div>
@@ -1249,6 +1261,12 @@
         state.userProfile = profile;
         state.trips.forEach(t => { if (t.members && t.members[0] && t.members[0].id === 'm1') { t.members[0].name = profile.name; t.members[0].initials = profile.initials; } });
         saveState(); closeModal(); renderAll();
+        try {
+          const pending = window.RA_PENDING_JOIN_CODE || sessionStorage.getItem('ra_pending_join') || new URLSearchParams(window.location.search).get('join');
+          if (pending && window.RA_FIREBASE && window.RA_FIREBASE.enabled) {
+            await raJoinTripByCode(pending.trim());
+          }
+        } catch (e) {}
       };
 
       const tabSI = document.getElementById('auth-tab-signin');
@@ -1334,16 +1352,13 @@
       if (authLabel) {
         authLabel.textContent = state.userProfile ? state.userProfile.name.split(' ')[0] : 'Sign In';
       }
-      const liveBadge = document.getElementById('ra-live-badge');
-      if (liveBadge && window.RA_FIREBASE && window.RA_FIREBASE.enabled) {
-        liveBadge.classList.remove('hidden'); liveBadge.classList.add('inline-flex');
-      }
+
       if (false) {
       }
       const paceBadge = document.getElementById('ai-pace-badge');
       const modeBadge = document.getElementById('map-mode-badge');
       const memEl = document.getElementById('header-members');
-      if (!trip) {
+      if (!trip || state.activePage === 'landing' || !isUserSignedIn()) {
         if (memEl) memEl.innerHTML = '';
         return;
       }
@@ -4025,7 +4040,13 @@
     }
 
     function openHistoryModal() {
+      if (!isUserSignedIn()) {
+        showToast('Sign in to view version history', 'error');
+        openAuthProfileModal();
+        return;
+      }
       const trip = getTrip();
+      if (!trip) { showToast('No trip open yet'); return; }
       openModal(`
         <div class="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between">
           <h3 class="text-sm font-bold">Version History &amp; Activity</h3>
@@ -4052,6 +4073,11 @@
     }
 
     function openMyItinerariesModal() {
+      if (!isUserSignedIn()) {
+        showToast('Sign in to view your saved itineraries', 'error');
+        openAuthProfileModal();
+        return;
+      }
       openModal(`
         <div class="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between">
           <h3 class="text-sm font-bold">My Itineraries (${state.trips.length})</h3>
@@ -4232,10 +4258,12 @@
         state.activePage = 'landing';
         landEl.classList.remove('hidden');
         workEl.classList.add('hidden');
+        document.querySelectorAll('.mobile-pane-btn').forEach(b => { if (b.parentElement) b.parentElement.classList.add('!hidden'); });
         renderLandingPage();
       } else {
         landEl.classList.add('hidden');
         workEl.classList.remove('hidden');
+        document.querySelectorAll('.mobile-pane-btn').forEach(b => { if (b.parentElement) b.parentElement.classList.remove('!hidden'); });
         renderAIPane();
         renderCenterTabs();
         renderMap();
