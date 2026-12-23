@@ -3,10 +3,12 @@
 // Firebase Console → Project Settings → Your apps → Web app (</>)
 
 window.ATLAS_FIREBASE_CONFIG = {
-  apiKey: "YOUR_API_KEY",
-  authDomain: "YOUR_PROJECT_ID.firebaseapp.com",
-  projectId: "YOUR_PROJECT_ID",
-  storageBucket: "YOUR_PROJECT_ID.appspot.com",
-  messagingSenderId: "YOUR_SENDER_ID",
-  appId: "YOUR_APP_ID"
+ apiKey: "AIzaSyBIYug44yk4BvhECRtBI2aftfK93BIWVqU",
+  authDomain: "atlas-53ebb.firebaseapp.com",
+  databaseURL: "https://atlas-53ebb-default-rtdb.asia-southeast1.firebasedatabase.app",
+  projectId: "atlas-53ebb",
+  storageBucket: "atlas-53ebb.firebasestorage.app",
+  messagingSenderId: "300936205690",
+  appId: "1:300936205690:web:313f4cd1d9a23f67c632c3",
+  measurementId: "G-SCZQEQ2H0S"
 };
