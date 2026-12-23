@@ -143,6 +143,25 @@
       const day = String(d.getDate()).padStart(2, '0');
       return `${y}-${m}-${day}`;
     }
+    
+    function raCleanGhostYou(trip) {
+      if (!trip || !Array.isArray(trip.members)) return trip;
+      const p = state.userProfile;
+      if (!p || !p.name || p.name === 'You') return trip;
+      const hasRealMe = trip.members.some(m => m && ((p.uid && m.uid === p.uid) || (p.email && m.email === p.email)) && m.name && m.name !== 'You');
+      if (hasRealMe) {
+        trip.members = trip.members.filter(m => !(m && m.name === 'You' && !m.uid && !m.email));
+      } else {
+        trip.members.forEach(m => {
+          if (m && m.id === 'm1' && m.name === 'You' && !m.uid) {
+            m.uid = p.uid || ''; m.email = p.email || ''; m.phone = p.phone || '';
+            m.name = p.name; m.initials = p.initials || p.name.slice(0,2).toUpperCase();
+          }
+        });
+      }
+      return trip;
+    }
+
     function raMergeById(a, b) {
       const map = new Map();
       (Array.isArray(a) ? a : []).forEach(x => { if (x && x.id) map.set(x.id, x); });
@@ -167,7 +186,7 @@
         if (!seen.has(key)) { seen.add(key); mList.push(m); }
       });
       merged.members = mList;
-      return merged;
+      return raCleanGhostYou(merged);
     }
 
     function raStripUndefined(obj) {
@@ -208,7 +227,7 @@
           updatedAt: firebase.firestore.FieldValue.serverTimestamp()
         }, { merge: true });
       } catch (e) {
-        raReportSyncError('Cloud sync failed — changes saved locally only. Check connection or permissions.', e);
+        raReportSyncError('Cloud sync failed (' + ((e && e.code) || 'error') + ') — saved locally only.', e);
       }
     }
 
@@ -319,7 +338,7 @@
     }
   </script>
 </head>
-<body class="h-screen flex flex-col overflow-hidden text-slate-900">
+<body class="h-[100dvh] flex flex-col overflow-hidden text-slate-900" style="height:100dvh">
 
   <!-- TOP NAVIGATION BAR -->
   <header class="no-print h-14 shrink-0 bg-white border-b border-slate-200 px-3 lg:px-4 flex items-center justify-between gap-2 z-30">
@@ -386,7 +405,7 @@
   </header>
 
   <!-- LANDING / HOME PLANNER PAGE (Default View, Trip.Planner style) -->
-  <section id="landing-view" class="flex-1 overflow-y-auto custom-scroll bg-gradient-to-b from-brand-50/70 via-slate-50 to-slate-50">
+  <section id="landing-view" class="flex-1 overflow-y-auto custom-scroll pb-28 bg-gradient-to-b from-brand-50/70 via-slate-50 to-slate-50">
     <div class="max-w-5xl mx-auto px-4 sm:px-6 py-8 sm:py-12 space-y-8">
       <div class="text-center max-w-2xl mx-auto space-y-2.5">
         <span class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white border border-brand-200 text-brand-700 text-xs font-semibold shadow-sm">
@@ -497,7 +516,7 @@
   <main id="workspace-view" class="hidden flex-1 flex min-h-0 overflow-hidden">
 
     <!-- PANE 1: AI ASSISTANT & CONSTRAINTS -->
-    <section id="pane-ai" class="hidden lg:flex flex-col w-full lg:w-[270px] xl:w-[290px] shrink-0 bg-white border-r border-slate-200 min-h-0">
+    <section id="pane-ai" class="hidden lg:flex flex-col w-full lg:w-[270px] xl:w-[290px] shrink-0 bg-white border-r border-slate-200 h-full min-h-0 overflow-hidden">
       <div class="px-4 py-3 border-b border-slate-100 flex items-center justify-between shrink-0">
         <div class="flex items-center gap-2">
           <span class="w-6 h-6 rounded-lg bg-brand-50 text-brand-700 flex items-center justify-center">
@@ -518,7 +537,7 @@
       </div>
 
       <!-- Chat Messages -->
-      <div id="ai-chat-list" class="flex-1 overflow-y-auto custom-scroll p-3.5 space-y-3 text-xs leading-relaxed"></div>
+      <div id="ai-chat-list" class="flex-1 min-h-0 overflow-y-auto custom-scroll p-3.5 space-y-3 text-xs leading-relaxed"></div>
 
       <!-- Quick Prompt Suggestions -->
       <div class="px-3 pb-2 flex flex-wrap gap-1.5 shrink-0">
@@ -534,7 +553,7 @@
       </div>
 
       <!-- Input Box -->
-      <form id="ai-chat-form" class="p-3 border-t border-slate-200 bg-white shrink-0 sticky bottom-0 z-10">
+      <form id="ai-chat-form" class="p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] border-t border-slate-200 bg-white shrink-0 z-10">
         <div class="flex items-end gap-2 bg-slate-50 border border-slate-200 rounded-xl p-1.5 focus-within:border-brand-600 focus-within:ring-2 focus-within:ring-brand-100 transition">
           <textarea id="ai-chat-input" rows="2" placeholder="Ask AI: e.g. 'Plan my 3-day trip' or 'Set relaxed pace'..." class="flex-1 bg-transparent text-xs px-2 py-1 resize-none focus:outline-none text-slate-800 placeholder-slate-400"></textarea>
           <button type="submit" class="w-8 h-8 rounded-lg bg-brand-700 hover:bg-brand-800 text-white flex items-center justify-center shrink-0 transition" title="Send instruction">
@@ -1406,7 +1425,7 @@
             }
           } catch (e) {}
         }
-        state.trips = Array.isArray(userTrips) ? userTrips : [];
+        state.trips = (Array.isArray(userTrips) ? userTrips : []).map(raCleanGhostYou);
         state.activeTripId = state.trips[0]?.id || null;
         state.activePage = 'landing';
         try { localStorage.setItem(userKey, JSON.stringify(state)); } catch (e) {}
@@ -2832,7 +2851,7 @@
         id: uid('trip'), title, status: 'upcoming', startDate, inviteCode: raGenerateInviteCode(),
         defaultTransportMode: 'Driving + Walking', pace: state.landPrefs.pace,
         instructions: `Day 1: ${dest}. ${state.landPrefs.style}. ${state.landPrefs.pace} pace.`,
-        members: [{ id: 'm1', name: 'You', initials: 'YO', color: '#0f766e', role: 'Organizer' }],
+        members: [{ id: 'm1', uid: state.userProfile?.uid || '', email: state.userProfile?.email || '', phone: state.userProfile?.phone || '', name: state.userProfile?.name || 'Organizer', initials: state.userProfile?.initials || 'OR', color: state.userProfile?.color || '#0f766e', role: 'Organizer', online: true }],
         liveLocations: {}, suggestions: [], messages: [], days, unplanned: [], bookings: [], expenses: [], checklist: [],
         chat: [{ role: 'assistant', text: withAI ? `Created **${title}** (${state.landPrefs.companions}, ${state.landPrefs.style}, ${state.landPrefs.pace} pace)${matchedPlaces.length ? ` with **${matchedPlaces.length} verified ${dest} stops**.` : `. Open **Explore → Search India** to pull live ${dest} attractions.`}` : `Created blank **${title}**. Use **Explore** or **+ Custom Activity** to build your schedule.` }],
         history: [{ id: uid('hv'), label: withAI ? 'AI-generated itinerary' : 'Manual trip created', timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }), snapshot: null }],
