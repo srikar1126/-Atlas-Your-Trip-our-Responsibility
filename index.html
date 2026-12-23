@@ -70,6 +70,18 @@
     html.dark .text-slate-700, html.dark .text-slate-600 { color: #cbd5e1 !important; }
     html.dark .text-slate-500, html.dark .text-slate-400 { color: #94a3b8 !important; }
     html.dark input, html.dark select, html.dark textarea { background-color: #0f172a !important; color: #f8fafc !important; border-color: #475569 !important; }
+    html.dark #landing-view, html.dark #landing-view > section, html.dark main, html.dark .bg-gradient-to-b, html.dark .bg-gradient-to-br, html.dark .from-slate-50, html.dark .to-white, html.dark .from-brand-50 { background: #0f172a !important; background-image: none !important; }
+    html.dark .bg-brand-50 { background-color: #134e4a !important; color: #ccfbf1 !important; }
+    html.dark .border-brand-200 { border-color: #0f766e !important; }
+    html.dark .text-brand-800, html.dark .text-brand-700 { color: #5eead4 !important; }
+    html.dark .bg-amberwarm-50 { background-color: #451a03 !important; color: #fde68a !important; }
+    html.dark .bg-rose-50 { background-color: #4c0519 !important; color: #fecdd3 !important; }
+    html.dark .bg-emerald-50 { background-color: #022c22 !important; color: #a7f3d0 !important; }
+    html.dark .bg-red-50 { background-color: #450a0a !important; color: #fecaca !important; }
+    html.dark .hover\:bg-slate-50:hover, html.dark .hover\:bg-slate-100:hover, html.dark .hover\:bg-slate-200:hover { background-color: #334155 !important; }
+    html.dark .shadow-lg, html.dark .shadow-sm { box-shadow: 0 4px 16px rgba(0,0,0,0.45) !important; }
+    /* Hide browser native datalist dropdown triangle on text inputs */
+    input[list]::-webkit-calendar-picker-indicator { display: none !important; opacity: 0 !important; pointer-events: none !important; }
   </style>
 
   <!-- Firebase SDK (Google Sign-In, Email/Password & Cloud Sync). Configured via firebase-config.js. -->
@@ -123,6 +135,41 @@
     }
 
 
+    
+    function todayIso() {
+      const d = new Date();
+      const y = d.getFullYear();
+      const m = String(d.getMonth() + 1).padStart(2, '0');
+      const day = String(d.getDate()).padStart(2, '0');
+      return `${y}-${m}-${day}`;
+    }
+    function raMergeById(a, b) {
+      const map = new Map();
+      (Array.isArray(a) ? a : []).forEach(x => { if (x && x.id) map.set(x.id, x); });
+      (Array.isArray(b) ? b : []).forEach(x => { if (x && x.id) map.set(x.id, x); });
+      return Array.from(map.values());
+    }
+    function raMergeTrip(localTrip, remoteTrip) {
+      if (!localTrip) return remoteTrip;
+      if (!remoteTrip) return localTrip;
+      const merged = { ...localTrip, ...remoteTrip };
+      merged.messages = raMergeById(localTrip.messages, remoteTrip.messages);
+      merged.bookings = raMergeById(localTrip.bookings, remoteTrip.bookings);
+      merged.expenses = raMergeById(localTrip.expenses, remoteTrip.expenses);
+      merged.checklist = raMergeById(localTrip.checklist, remoteTrip.checklist);
+      merged.suggestions = raMergeById(localTrip.suggestions, remoteTrip.suggestions);
+      // Merge members by uid/email/id without duplicating
+      const mList = [];
+      const seen = new Set();
+      [...(localTrip.members || []), ...(remoteTrip.members || [])].forEach(m => {
+        if (!m) return;
+        const key = m.uid ? ('u:' + m.uid) : (m.email ? ('e:' + m.email.toLowerCase()) : ('i:' + m.id));
+        if (!seen.has(key)) { seen.add(key); mList.push(m); }
+      });
+      merged.members = mList;
+      return merged;
+    }
+
     function raStripUndefined(obj) {
       return JSON.parse(JSON.stringify(obj));
     }
@@ -165,6 +212,7 @@
       }
     }
 
+    document.addEventListener('DOMContentLoaded', () => { const el = document.getElementById('land-start-date'); if (el && !el.value) el.value = todayIso(); });
     function raWatchActiveTrip() {
       if (!window.RA_FIREBASE.enabled || !window.RA_FIREBASE.db) return;
       const trip = typeof getTrip === 'function' ? getTrip() : null;
@@ -183,8 +231,10 @@
         delete clean.updatedAt;
         window.RA_SYNC.applyingRemote = true;
         try {
-          if (idx >= 0) state.trips[idx] = clean;
+          if (idx >= 0) state.trips[idx] = raMergeTrip(state.trips[idx], clean);
           else state.trips.unshift(clean);
+          const uKey = (state.userProfile && state.userProfile.uid) ? `${STORAGE_KEY}_${state.userProfile.uid}` : STORAGE_KEY;
+          try { localStorage.setItem(uKey, JSON.stringify(state)); } catch (e) {}
           try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch (e) {}
           if (typeof renderAll === 'function') renderAll();
         } finally {
@@ -215,7 +265,7 @@
         delete remoteTrip.updatedAt;
         if (!remoteTrip.members) remoteTrip.members = [];
         const p = state.userProfile;
-        const already = p && remoteTrip.members.some(m => (p.uid && m.uid === p.uid) || (p.email && m.email === p.email) || (p.phone && m.phone === p.phone) || m.name === p.name);
+        const already = p && remoteTrip.members.some(m => (p.uid && m.uid === p.uid) || (p.email && m.email === p.email) || (p.phone && m.phone === p.phone));
         if (already) {
           const idx = state.trips.findIndex(t => t.id === remoteTrip.id);
           if (idx >= 0) state.trips[idx] = remoteTrip; else state.trips.unshift(remoteTrip);
@@ -353,14 +403,14 @@
             <label class="text-xs font-semibold text-slate-700 block mb-1.5">Starting from</label>
             <div class="relative">
               <i data-lucide="map-pin" class="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2"></i>
-              <input id="land-from" list="land-india-list" value="Bengaluru" placeholder="Any Indian city (e.g. Bengaluru, Delhi)..." class="w-full pl-9 pr-3 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:border-brand-600 focus:ring-2 focus:ring-brand-100" />
+              <input id="land-from" value="" placeholder="Enter starting city..." class="w-full pl-9 pr-3 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:border-brand-600 focus:ring-2 focus:ring-brand-100" />
             </div>
           </div>
           <div>
             <label class="text-xs font-semibold text-slate-700 block mb-1.5">Heading to *</label>
             <div class="relative">
               <i data-lucide="navigation" class="w-4 h-4 text-brand-600 absolute left-3 top-1/2 -translate-y-1/2"></i>
-              <input id="land-to" list="land-india-list" value="Jaipur" placeholder="Where in India? (e.g. Jaipur, Goa, Mysuru)..." class="w-full pl-9 pr-3 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:border-brand-600 focus:ring-2 focus:ring-brand-100" />
+              <input id="land-to" value="" placeholder="Enter destination city..." class="w-full pl-9 pr-3 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:border-brand-600 focus:ring-2 focus:ring-brand-100" />
             </div>
           </div>
         </div>
@@ -377,7 +427,7 @@
               </div>
             </div>
             <div id="land-date-box">
-              <input id="land-start-date" type="date" value="2027-01-15" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:border-brand-600" />
+              <input id="land-start-date" type="date" value="" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:border-brand-600" />
             </div>
             <div id="land-flex-box" class="hidden grid grid-cols-2 gap-2">
               <select id="land-flex-month" class="px-2.5 py-2.5 rounded-xl border border-slate-200 text-xs bg-white">
@@ -1280,7 +1330,10 @@
 
         <form id="auth-signin-form" class="p-5 pt-3 space-y-3 text-xs">
           <input id="si-email" type="email" required placeholder="Email address" class="w-full px-3 py-2 border border-slate-200 rounded-lg focus:outline-none focus:border-brand-600" />
-          <input id="si-pass" type="password" required placeholder="Password" class="w-full px-3 py-2 border border-slate-200 rounded-lg focus:outline-none focus:border-brand-600" />
+          <div class="relative">
+            <input id="si-pass" type="password" required placeholder="Password" class="w-full px-3 py-2 pr-10 border border-slate-200 rounded-lg focus:outline-none focus:border-brand-600" />
+            <button type="button" data-pw-toggle="si-pass" class="pw-toggle-btn absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 text-[11px] font-semibold" title="Show/Hide password">Show</button>
+          </div>
           <div class="flex items-center justify-end">
             <button type="button" id="btn-forgot-pass" class="text-[11px] font-semibold text-brand-700 hover:underline">Forgot password?</button>
           </div>
@@ -1290,7 +1343,10 @@
         <form id="auth-signup-form" class="hidden p-5 pt-3 space-y-3 text-xs">
           <input id="su-name" type="text" required placeholder="Full Name (e.g. Karthik Nair)" class="w-full px-3 py-2 border border-slate-200 rounded-lg focus:outline-none focus:border-brand-600" />
           <input id="su-email" type="email" required placeholder="Email address" class="w-full px-3 py-2 border border-slate-200 rounded-lg focus:outline-none focus:border-brand-600" />
-          <input id="su-pass" type="password" required minlength="6" placeholder="Create password (min 6 chars)" class="w-full px-3 py-2 border border-slate-200 rounded-lg focus:outline-none focus:border-brand-600" />
+          <div class="relative">
+            <input id="su-pass" type="password" required minlength="6" placeholder="Create password (min 6 chars)" class="w-full px-3 py-2 pr-10 border border-slate-200 rounded-lg focus:outline-none focus:border-brand-600" />
+            <button type="button" data-pw-toggle="su-pass" class="pw-toggle-btn absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 text-[11px] font-semibold" title="Show/Hide password">Show</button>
+          </div>
           <input id="su-phone" type="tel" maxlength="10" inputmode="numeric" placeholder="Mobile number (optional, for group contact)" class="w-full px-3 py-2 border border-slate-200 rounded-lg focus:outline-none focus:border-brand-600" />
           <input id="su-city" type="text" list="su-india-list" placeholder="Home City (optional)" class="w-full px-3 py-2 border border-slate-200 rounded-lg focus:outline-none focus:border-brand-600" />
           <datalist id="su-india-list">${INDIA_HUBS.map(h => `<option value="${escapeHtml(h.name)}">`).join('')}</datalist>
@@ -1339,7 +1395,15 @@
               delete d._lastClientId; delete d.updatedAt;
               cloudMine.push(d);
             });
-            if (cloudMine.length > 0) userTrips = cloudMine;
+            if (cloudMine.length > 0) {
+              const tMap = new Map();
+              (Array.isArray(userTrips) ? userTrips : []).forEach(t => { if (t && t.id) tMap.set(t.id, t); });
+              cloudMine.forEach(ct => {
+                if (!ct || !ct.id) return;
+                tMap.set(ct.id, tMap.has(ct.id) ? raMergeTrip(tMap.get(ct.id), ct) : ct);
+              });
+              userTrips = Array.from(tMap.values());
+            }
           } catch (e) {}
         }
         state.trips = Array.isArray(userTrips) ? userTrips : [];
@@ -1368,6 +1432,17 @@
         tabSU.className = 'flex-1 py-1.5 rounded-lg font-semibold bg-slate-900 text-white';
         tabSI.className = 'flex-1 py-1.5 rounded-lg font-semibold bg-slate-100 text-slate-600';
         formSU.classList.remove('hidden'); formSI.classList.add('hidden');
+      });
+
+      
+      document.querySelectorAll('.pw-toggle-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const inp = document.getElementById(btn.dataset.pwToggle);
+          if (!inp) return;
+          const isPw = inp.type === 'password';
+          inp.type = isPw ? 'text' : 'password';
+          btn.textContent = isPw ? 'Hide' : 'Show';
+        });
       });
 
       // 1-Click Google Sign-In (100% Free Forever)
@@ -2113,13 +2188,15 @@
       const distRef = usingGpsRef ? userLoc : cityHub;
 
       let filtered = state.ideasDest === 'Suggested' ? [] : allSource.map(p => {
-        const distKm = (distRef && Number.isFinite(p.lat) && Number.isFinite(p.lng))
-          ? haversineDistanceKm(distRef.lat, distRef.lng, p.lat, p.lng)
+        const plat = Number(p.lat), plng = Number(p.lng);
+        const hasCoords = Number.isFinite(plat) && Number.isFinite(plng);
+        const distKm = (distRef && hasCoords)
+          ? haversineDistanceKm(distRef.lat, distRef.lng, plat, plng)
           : null;
-        const distFromCityKm = (cityHub && Number.isFinite(p.lat) && Number.isFinite(p.lng))
-          ? haversineDistanceKm(cityHub.lat, cityHub.lng, p.lat, p.lng)
+        const distFromCityKm = (cityHub && hasCoords)
+          ? haversineDistanceKm(cityHub.lat, cityHub.lng, plat, plng)
           : distKm;
-        return { ...p, _distKm: distKm, _cityDistKm: distFromCityKm };
+        return { ...p, lat: hasCoords ? plat : p.lat, lng: hasCoords ? plng : p.lng, _distKm: distKm, _cityDistKm: distFromCityKm, _inItin: existingNames.has(normalizeName(p.name)) ? 1 : 0 };
       }).filter(p => {
         if (state.ideasDest === 'Liked' && !likedSet.has(p.id)) return false;
 
@@ -2159,15 +2236,15 @@
       });
 
       if (sortMode === 'nearest') {
-        filtered.sort((a, b) => (a._distKm ?? 9999) - (b._distKm ?? 9999));
+        filtered.sort((a, b) => (a._inItin - b._inItin) || ((a._distKm ?? 9999) - (b._distKm ?? 9999)));
       } else if (sortMode === 'less_crowd') {
         const rank = c => c === 'low' ? 0 : c === 'moderate' ? 1 : 2;
-        filtered.sort((a, b) => rank(a.crowdLevel) - rank(b.crowdLevel) || (b.rating || 4) - (a.rating || 4));
+        filtered.sort((a, b) => (a._inItin - b._inItin) || (rank(a.crowdLevel) - rank(b.crowdLevel)) || ((b.rating || 4) - (a.rating || 4)));
       } else if (sortMode === 'hidden_gems') {
-        filtered.sort((a, b) => (a._cityDistKm ?? 9999) - (b._cityDistKm ?? 9999) || (b.rating || 4) - (a.rating || 4));
+        filtered.sort((a, b) => (a._inItin - b._inItin) || ((a._cityDistKm ?? 9999) - (b._cityDistKm ?? 9999)) || ((b.rating || 4) - (a.rating || 4)));
       } else {
         const band = d => (d == null || !Number.isFinite(d)) ? 99 : d <= 30 ? 0 : d <= 60 ? 1 : d <= 100 ? 2 : 3;
-        filtered.sort((a, b) => band(a._distKm) - band(b._distKm) || (b.rating || 4) - (a.rating || 4) || (a._distKm ?? 9999) - (b._distKm ?? 9999));
+        filtered.sort((a, b) => (a._inItin - b._inItin) || (band(a._distKm) - band(b._distKm)) || ((b.rating || 4) - (a.rating || 4)) || ((a._distKm ?? 9999) - (b._distKm ?? 9999)));
       }
 
       container.innerHTML = `
@@ -2483,10 +2560,10 @@
       const myId = (() => {
         const p = state.userProfile;
         if (p) {
-          const hit = trip.members.find(m => (p.uid && m.uid === p.uid) || (p.email && m.email === p.email) || (p.phone && m.phone === p.phone) || (p.name && m.name === p.name));
+          const hit = trip.members.find(m => (p.uid && m.uid === p.uid) || (p.email && m.email === p.email) || (p.phone && m.phone === p.phone));
           if (hit) return hit.id;
         }
-        return trip.members[0]?.id || 'm1';
+        return '';
       })();
       const others = trip.members.filter(m => m.id !== myId);
       const threadMsgs = trip.messages.filter(m => m.thread === activeThread);
@@ -3255,6 +3332,21 @@
         const linePts = [];
         totalKm += computeDayRouteStats(d).km;
 
+        const _myLive = (() => {
+          const p = state.userProfile;
+          const myMem = p && trip.members.find(m => (p.uid && m.uid === p.uid) || (p.email && m.email === p.email));
+          const loc = myMem && trip.liveLocations && trip.liveLocations[myMem.id];
+          if (loc && loc.sharing && Number.isFinite(Number(loc.lat)) && Number.isFinite(Number(loc.lng))) return { lat: Number(loc.lat), lng: Number(loc.lng), label: 'Your Live Location' };
+          if (state.userGeo && Number.isFinite(Number(state.userGeo.lat)) && Number.isFinite(Number(state.userGeo.lng))) return { lat: Number(state.userGeo.lat), lng: Number(state.userGeo.lng), label: state.userGeo.label || 'Your Location' };
+          return null;
+        })();
+        if (_myLive && d.places.length > 0 && d.dayNumber === daysToShow[0].dayNumber) {
+          allBounds.push([_myLive.lat, _myLive.lng]);
+          const startIcon = L.divIcon({ className: '', html: `<div class="live-member-pin" style="background:#0f766e" title="You (Start)">You</div>`, iconSize: [34, 34], iconAnchor: [17, 17] });
+          L.marker([_myLive.lat, _myLive.lng], { icon: startIcon }).bindPopup(`<strong>${escapeHtml(_myLive.label)}</strong><br/>Route start`).addTo(mapMarkersLayer);
+          const firstTarget = (d.stay && Number.isFinite(d.stay.lat)) ? [d.stay.lat, d.stay.lng] : [d.places[0].lat, d.places[0].lng];
+          L.polyline([[_myLive.lat, _myLive.lng], firstTarget], { color: '#0f766e', weight: 3, opacity: 0.85, dashArray: '5 7' }).addTo(mapLinesLayer);
+        }
         if (d.stay && Number.isFinite(d.stay.lat) && Number.isFinite(d.stay.lng)) {
           linePts.push([d.stay.lat, d.stay.lng]);
           allBounds.push([d.stay.lat, d.stay.lng]);
@@ -3403,10 +3495,26 @@
         const usedIds = new Set();
         trip.days.forEach(d => d.places.forEach(p => usedIds.add(normalizeName(p.name))));
 
-        // Round-robin balanced fill: ensures EVERY day (Day 1, Day 2, Day 3...) receives stops instead of dumping everything into Day 1!
+        // Honor explicit day count requests like "only one day", "for 1 day", "2 days"
+        const wordNum = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7 };
+        const reqDayMatch = lower.match(/\b(?:only\s+|for\s+)?(one|1|two|2|three|3|four|4|five|5|six|6|seven|7)\s+days?\b/);
+        const onlyDayMatch = lower.match(/\bonly\s+day\s*(\d+)\b/);
+        let targetDaysForPlan = trip.days;
+        if (onlyDayMatch) {
+          const dn = Number(onlyDayMatch[1]);
+          targetDaysForPlan = trip.days.filter(d => d.dayNumber === dn);
+        } else if (reqDayMatch) {
+          const rawN = reqDayMatch[1];
+          const n = wordNum[rawN] || Number(rawN);
+          if (n >= 1 && n < trip.days.length) {
+            trip.days = trip.days.slice(0, n);
+            targetDaysForPlan = trip.days;
+          }
+        }
+        // Round-robin balanced fill across the target day(s)
         const maxStopsPerDay = trip.pace === 'Relaxed' ? 2 : trip.pace === 'Fast' ? 4 : 3;
         for (let slot = 0; slot < maxStopsPerDay; slot++) {
-          trip.days.forEach(day => {
+          targetDaysForPlan.forEach(day => {
             if (day.places.length > slot) return;
             const hub = INDIA_HUBS.find(h => h.name.toLowerCase() === day.destinationName.toLowerCase());
             const candidates = [...DISCOVERY_CATALOG, ...liveDiscoveryResults].filter(p => {
@@ -4051,15 +4159,36 @@
         const raw = document.getElementById('import-text').value.trim();
         if (!raw) { showToast('Please upload or paste JSON first', 'error'); return; }
         try {
-          const obj = JSON.parse(raw);
+          let obj = null;
+          if (raw.startsWith('{') || raw.startsWith('[')) {
+            const parsed = JSON.parse(raw);
+            obj = Array.isArray(parsed) ? parsed[0] : parsed;
+          } else {
+            // Parse simple CSV itinerary rows: Day, Place/Title, Category, Notes
+            const rows = raw.split(/\r?\n/).map(r => r.trim()).filter(Boolean);
+            if (rows.length < 2) throw new Error('CSV needs a header row and at least one stop');
+            const dayMap = new Map();
+            rows.slice(1).forEach(line => {
+              const cols = line.split(',').map(c => c.replace(/^"|"$/g, '').trim());
+              const dayNum = Math.max(1, parseInt(cols[0], 10) || 1);
+              const name = cols[1] || cols[0];
+              if (!name) return;
+              if (!dayMap.has(dayNum)) dayMap.set(dayNum, { dayNumber: dayNum, dateLabel: `Day ${dayNum}`, destinationName: 'Imported', notes: '', stay: null, transport: [], places: [] });
+              dayMap.get(dayNum).places.push({ id: uid('pl'), name, destinationName: 'Imported', category: cols[2] || 'Heritage', lat: 20.5937, lng: 78.9629, visitDurationMin: 60, description: cols[3] || '', votes: 1, votedByMe: true });
+            });
+            obj = { title: 'CSV Itinerary', startDate: todayIso(), status: 'upcoming', pace: 'Moderate', days: Array.from(dayMap.values()).sort((a,b) => a.dayNumber - b.dayNumber) };
+          }
           if (!obj || !Array.isArray(obj.days)) throw new Error('Invalid trip format');
           if (obj.days.length > MAX_DAYS) throw new Error(`Exceeds ${MAX_DAYS}-day maximum`);
           obj.id = uid('trip');
           obj.title = obj.title ? `${obj.title} (Imported)` : 'Imported Itinerary';
+          if (!Array.isArray(obj.members) || obj.members.length === 0) {
+            obj.members = [{ id: 'm1', uid: state.userProfile?.uid || '', email: state.userProfile?.email || '', name: state.userProfile?.name || 'Organizer', initials: state.userProfile?.initials || 'OR', role: 'Organizer', color: state.userProfile?.color || '#0f766e', online: true }];
+          }
           state.trips.unshift(obj);
           state.activeTripId = obj.id;
           state.selectedDay = 'overview';
-          saveState(); closeModal(); renderAll(); showToast('Itinerary imported', 'success');
+          saveState(); closeModal(); renderAll(); showToast('Itinerary imported!', 'success');
         } catch (err) {
           showToast(`Import failed: ${err.message}`, 'error');
         }
@@ -4226,8 +4355,8 @@
         <form id="new-trip-form" class="p-5 space-y-3 text-xs">
           <div><label class="font-semibold block mb-1">Trip Title *</label><input name="title" required placeholder="e.g. Weekend in Wayanad & Coonoor" class="w-full px-3 py-2 border border-slate-200 rounded-lg" /></div>
           <div class="grid grid-cols-2 gap-2">
-            <div><label class="font-semibold block mb-1">Start Date</label><input name="startDate" type="date" value="2027-01-15" class="w-full px-3 py-2 border border-slate-200 rounded-lg" /></div>
-            <div><label class="font-semibold block mb-1">Primary Destination (Any Indian City)</label><input name="dest" list="new-trip-india-list" required value="Jaipur" placeholder="e.g. Goa, Jaipur, Munnar..." class="w-full px-3 py-2 border border-slate-200 rounded-lg" /><datalist id="new-trip-india-list">${INDIA_HUBS.map(h => `<option value="${escapeHtml(h.name)}">`).join('')}</datalist></div>
+            <div><label class="font-semibold block mb-1">Start Date</label><input name="startDate" type="date" value="" class="w-full px-3 py-2 border border-slate-200 rounded-lg" /></div>
+            <div><label class="font-semibold block mb-1">Primary Destination (Any Indian City)</label><input name="dest" required value="" placeholder="Enter destination city..." class="w-full px-3 py-2 border border-slate-200 rounded-lg" /><datalist id="new-trip-india-list">${INDIA_HUBS.map(h => `<option value="${escapeHtml(h.name)}">`).join('')}</datalist></div>
           </div>
           <div><label class="font-semibold block mb-1">Days (1–14)</label><input name="days" type="number" min="1" max="14" value="2" class="w-full px-3 py-2 border border-slate-200 rounded-lg" /></div>
           <div class="pt-2 flex justify-end gap-2">
@@ -4243,9 +4372,9 @@
         const nDays = Math.min(MAX_DAYS, Math.max(1, Number(fd.get('days') || 2)));
         const dest = fd.get('dest');
         const newTrip = {
-          id: uid('trip'), title, status: 'upcoming', startDate: fd.get('startDate') || '2027-01-15',
+          id: uid('trip'), title, status: 'upcoming', startDate: fd.get('startDate') || todayIso(),
           defaultTransportMode: 'Driving + Walking', pace: 'Moderate', instructions: `Day 1: ${dest}`,
-          members: [{ id: 'm1', name: 'You', initials: 'YO', color: '#0f766e' }],
+          members: [{ id: 'm1', uid: state.userProfile?.uid || '', email: state.userProfile?.email || '', phone: state.userProfile?.phone || '', name: state.userProfile?.name || 'Organizer', initials: state.userProfile?.initials || 'OR', role: 'Organizer', color: state.userProfile?.color || '#0f766e', online: true }],
           days: Array.from({ length: nDays }, (_, i) => ({ dayNumber: i + 1, dateLabel: `Day ${i + 1}`, destinationName: dest, notes: '', stay: null, transport: [], places: [] })),
           unplanned: [], bookings: [], expenses: [], checklist: [],
           chat: [{ role: 'assistant', text: `Created **${title}** with ${nDays} days focused on **${dest}**. Use the Ideas tab or ask me to add stops.` }],
