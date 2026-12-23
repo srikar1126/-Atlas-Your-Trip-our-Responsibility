@@ -1,6 +1,7 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
+  <meta name="referrer" content="strict-origin-when-cross-origin" />
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Atlas — Multi-Destination AI Trip Planner</title>
@@ -69,7 +70,7 @@
     html.dark .text-slate-900, html.dark .text-slate-800 { color: #f8fafc !important; }
     html.dark .text-slate-700, html.dark .text-slate-600 { color: #cbd5e1 !important; }
     html.dark .text-slate-500, html.dark .text-slate-400 { color: #94a3b8 !important; }
-    html.dark input, html.dark select, html.dark textarea { background-color: #0f172a !important; color: #f8fafc !important; border-color: #475569 !important; }
+    html.dark input, html.dark select, html.dark textarea { background-color: #0f172a !important; color: #f8fafc !important; border-color: #475569 !important; color-scheme: dark; }
     html.dark #landing-view, html.dark #landing-view > section, html.dark main, html.dark .bg-gradient-to-b, html.dark .bg-gradient-to-br, html.dark .from-slate-50, html.dark .to-white, html.dark .from-brand-50 { background: #0f172a !important; background-image: none !important; }
     html.dark .bg-brand-50 { background-color: #134e4a !important; color: #ccfbf1 !important; }
     html.dark .border-brand-200 { border-color: #0f766e !important; }
@@ -190,7 +191,35 @@
     }
 
     function raStripUndefined(obj) {
-      return JSON.parse(JSON.stringify(obj));
+      return JSON.parse(JSON.stringify(obj, (k, v) => {
+        if (v === undefined || typeof v === 'function') return undefined;
+        if (typeof v === 'number' && !Number.isFinite(v)) return null;
+        if (typeof v === 'string' && v.startsWith('data:image/') && v.length > 180000) return '';
+        return v;
+      }));
+    }
+    function raSanitizeForFirestore(trip) {
+      const clean = raStripUndefined(trip);
+      // Never upload recursive trip.history[i].snapshot copies (causes Firestore invalid-argument / >1MB errors!)
+      if (Array.isArray(clean.history)) {
+        clean.history = clean.history.slice(-15).map(h => ({
+          id: h && h.id ? String(h.id) : '',
+          label: h && h.label ? String(h.label) : '',
+          timestamp: h && h.timestamp ? String(h.timestamp) : ''
+        }));
+      }
+      // Keep chat & messages bounded to avoid document bloat
+      if (Array.isArray(clean.chat) && clean.chat.length > 60) clean.chat = clean.chat.slice(-60);
+      if (Array.isArray(clean.messages) && clean.messages.length > 150) clean.messages = clean.messages.slice(-150);
+      // Ensure top-level days/places never carry nested arrays or non-plain objects
+      if (Array.isArray(clean.days)) {
+        clean.days = clean.days.map(d => ({
+          ...d,
+          places: Array.isArray(d.places) ? d.places.map(p => ({ ...p })) : [],
+          transport: Array.isArray(d.transport) ? d.transport.map(t => ({ ...t })) : []
+        }));
+      }
+      return clean;
     }
 
     function raScheduleTripSync(trip) {
@@ -215,7 +244,7 @@
     async function raCloudSyncTrip(trip) {
       if (!window.RA_FIREBASE.enabled || !window.RA_FIREBASE.db || !trip || !trip.id) return;
       try {
-        const cleanTrip = raStripUndefined(trip);
+        const cleanTrip = raSanitizeForFirestore(trip);
         const memberUids = Array.from(new Set(
           (Array.isArray(cleanTrip.members) ? cleanTrip.members.map(m => m && m.uid).filter(Boolean) : [])
             .concat(state.userProfile && state.userProfile.uid ? [state.userProfile.uid] : [])
@@ -388,6 +417,9 @@
           </button>
           <button id="menu-transport-mode" class="w-full px-3.5 py-2 text-left hover:bg-slate-50 flex items-center gap-2.5 text-slate-700">
             <i data-lucide="car" class="w-4 h-4 text-slate-400"></i> Default Transport Mode
+          </button>
+          <button id="menu-import" class="w-full px-3.5 py-2 text-left hover:bg-slate-50 flex items-center gap-2.5 text-slate-700">
+            <i data-lucide="upload" class="w-4 h-4 text-slate-400"></i> Import Itinerary (JSON / CSV)
           </button>
           <button id="menu-duplicate" class="w-full px-3.5 py-2 text-left hover:bg-slate-50 flex items-center gap-2.5 text-slate-700">
             <i data-lucide="copy" class="w-4 h-4 text-slate-400"></i> Duplicate Itinerary
@@ -567,7 +599,7 @@
     <section id="pane-plan" class="flex flex-col flex-1 min-w-0 bg-slate-50 min-h-0">
       <!-- Primary Center Tabs -->
       <div class="bg-white border-b border-slate-200 px-3 sm:px-4 flex items-center gap-1 overflow-x-auto custom-scroll shrink-0">
-        <button data-center-tab="itinerary" class="center-tab-btn shrink-0 px-1 py-2.5 text-[10px] font-semibold border-b-2 border-brand-700 text-brand-700 flex items-center gap-1">
+        <button data-center-tab="itinerary" class="center-tab-btn shrink-0 px-0.5 py-2.5 text-[10px] font-semibold border-b-2 border-brand-700 text-brand-700 flex items-center gap-0.5">
           <i data-lucide="calendar-days" class="w-3.5 h-3.5"></i> Itinerary
         </button>
         <button data-center-tab="ideas" class="center-tab-btn shrink-0 px-1 py-2.5 text-[10px] font-medium border-b-2 border-transparent text-slate-600 hover:text-slate-900 flex items-center gap-1">
@@ -1846,7 +1878,8 @@
       if (cq && l === cq) return true;
       if (cq && (l === `${cq} district` || l === `${cq} taluk` || l === `${cq} municipality`)) return true;
       // Reject historical battles, wars, towns named "Town, State", and administrative stubs
-      if (/\b(battle of|war of|siege of|massacre|treaty of|uprising|rebellion|riot|election|census|constituency|district|taluk|taluka|tehsil|municipality|panchayat|railway station|junction|bus station|bus stand|airport|college|university|school|hospital|bank|post office|parliament|assembly)\b/.test(l)) return true;
+      if (/\b(battle of|war of|siege of|massacre|treaty of|uprising|rebellion|riot|election|census|constituency|district|taluk|taluka|tehsil|municipality|panchayat|railway station|junction|bus station|bus stand|airport|college|university|school|hospital|bank|post office|parliament|assembly|colony|road|street|marg|chowk|circle|crossing|flyover|highway|expressway|nh\s*\d+)\b/.test(l)) return true;
+      if (l.length < 4 || /^(fort|park|lake|garden|temple|mosque|church|viewpoint|waterfall|beach|to |near )$/i.test(l) || /^to\s+/.test(l)) return true;
       if (/^[^,]+,\s*(gujarat|kerala|karnataka|tamil nadu|maharashtra|rajasthan|andhra pradesh|telangana|himachal pradesh|uttarakhand|west bengal|uttar pradesh|madhya pradesh|punjab|bihar|odisha|assam|meghalaya|sikkim|goa|india)$/.test(l)) return true;
       return /^(list of|history of|economy of|politics of|demographics of|geography of|culture of|education in|transport in|tourism in|hotel |resort )/.test(l)
         || /^(gujarat|kerala|karnataka|tamil nadu|rajasthan|goa|himachal pradesh|uttarakhand|telangana|india)$/.test(l);
@@ -2634,8 +2667,8 @@
                 }).join('')}
             </div>
             <form id="trip-msg-form" class="p-3 border-t border-slate-100 flex items-center gap-2 bg-white">
-              <input id="trip-msg-input" type="text" placeholder="Message ${activeThread === 'group' ? 'the group' : 'directly'}..." class="flex-1 px-3 py-2 rounded-xl border border-slate-200 text-xs focus:outline-none focus:border-brand-600" />
-              <button type="submit" class="px-3.5 py-2 rounded-xl bg-brand-700 hover:bg-brand-800 text-white text-xs font-semibold transition flex items-center gap-1">
+              <input id="trip-msg-input" type="text" placeholder="Message ${activeThread === 'group' ? 'the group' : 'directly'}..." class="flex-1 min-w-0 px-3 py-2 rounded-xl border border-slate-200 text-xs focus:outline-none focus:border-brand-600" />
+              <button type="submit" class="shrink-0 px-3 py-2 rounded-xl bg-brand-700 hover:bg-brand-800 text-white text-xs font-semibold transition flex items-center gap-1">
                 <i data-lucide="send" class="w-3.5 h-3.5"></i> Send
               </button>
             </form>
@@ -3416,6 +3449,10 @@
 
       if (allBounds.length > 0) {
         mapInstance.fitBounds(allBounds, { padding: [36, 36], maxZoom: 13 });
+      } else {
+        const dName = (daysToShow[0] && daysToShow[0].destinationName) || '';
+        const hub = dName && INDIA_HUBS.find(h => h.name.toLowerCase() === dName.toLowerCase());
+        if (hub) mapInstance.setView([hub.lat, hub.lng], 12);
       }
       setTimeout(() => { if (mapInstance) mapInstance.invalidateSize(); }, 80);
     }
@@ -4012,6 +4049,9 @@
               <div class="font-bold text-slate-900">Print / PDF</div><div class="text-[11px] text-slate-500 mt-0.5">Browser print-to-PDF view</div>
             </button>
           </div>
+          <div class="pt-2 border-t border-slate-100 flex justify-end">
+            <button id="exp-open-import" class="px-3.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 font-semibold transition">Import JSON / CSV Backup</button>
+          </div>
         </div>`);
 
       const downloadBlob = (content, filename, mime) => {
@@ -4070,6 +4110,7 @@
         }).join('\n');
         downloadBlob(`BEGIN:VCALENDAR\nVERSION:2.0\nPRODID:-//Atlas//EN\n${events}\nEND:VCALENDAR`, `${trip.title.replace(/\s+/g, '_')}.ics`, 'text/calendar');
       });
+      document.getElementById('exp-open-import').addEventListener('click', () => { closeModal(); openImportModal(); });
       document.getElementById('exp-print').addEventListener('click', () => {
         closeModal();
         const memList = trip.members || [];
@@ -4570,6 +4611,7 @@
       document.getElementById('menu-my-itineraries').addEventListener('click', openMyItinerariesModal);
       document.getElementById('menu-transport-mode').addEventListener('click', openTransportModeModal);
       document.getElementById('menu-new-trip').addEventListener('click', openNewTripModal);
+      const _miBtn = document.getElementById('menu-import'); if (_miBtn) _miBtn.addEventListener('click', () => { document.getElementById('more-menu-dropdown').classList.add('hidden'); openImportModal(); });
       document.getElementById('menu-duplicate').addEventListener('click', () => {
         const trip = getTrip();
         const copy = JSON.parse(JSON.stringify(trip));
