@@ -72,7 +72,7 @@
     html.dark input, html.dark select, html.dark textarea { background-color: #0f172a !important; color: #f8fafc !important; border-color: #475569 !important; }
   </style>
 
-  <!-- Firebase SDK (Real SMS OTP & Cloud Sync). Works automatically once you paste your keys below! -->
+  <!-- Firebase SDK (Google Sign-In, Email/Password & Cloud Sync). Configured via firebase-config.js. -->
   <script src="./firebase-config.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.12.5/firebase-app-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.12.5/firebase-auth-compat.js"></script>
@@ -89,7 +89,7 @@
         window.RA_FIREBASE.enabled = true;
         window.RA_FIREBASE.auth = firebase.auth();
         window.RA_FIREBASE.db = firebase.firestore();
-        console.info('Atlas: Firebase connected (real SMS OTP & cloud sync enabled).');
+        console.info('Atlas: Firebase connected (Google Sign-In, Email/Password & cloud sync enabled).');
       } catch (err) {
         console.error('Atlas: Firebase failed to initialize. Check firebase-config.js.', err);
       }
@@ -109,6 +109,19 @@
       } catch (e) { console.warn('Cloud profile read failed:', e); return null; }
     }
     window.RA_SYNC = { unsub: null, activeTripId: null, timer: null, applyingRemote: false, clientId: 'c_' + Math.random().toString(36).slice(2, 10) };
+    function raGenerateInviteCode() {
+      const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+      let code = 'RA-';
+      if (window.crypto && window.crypto.getRandomValues) {
+        const bytes = new Uint8Array(12);
+        window.crypto.getRandomValues(bytes);
+        for (let i = 0; i < bytes.length; i++) code += alphabet[bytes[i] % alphabet.length];
+      } else {
+        for (let i = 0; i < 12; i++) code += alphabet[Math.floor(Math.random() * alphabet.length)];
+      }
+      return code;
+    }
+
 
     function raStripUndefined(obj) {
       return JSON.parse(JSON.stringify(obj));
@@ -123,16 +136,33 @@
       }, 80);
     }
 
+    let _raLastSyncErrorAt = 0;
+    function raReportSyncError(msg, err) {
+      console.warn(msg, err);
+      const now = Date.now();
+      if (now - _raLastSyncErrorAt > 8000 && typeof showToast === 'function') {
+        _raLastSyncErrorAt = now;
+        showToast(msg, 'warning');
+      }
+    }
+
     async function raCloudSyncTrip(trip) {
       if (!window.RA_FIREBASE.enabled || !window.RA_FIREBASE.db || !trip || !trip.id) return;
       try {
         const cleanTrip = raStripUndefined(trip);
+        const memberUids = Array.from(new Set(
+          (Array.isArray(cleanTrip.members) ? cleanTrip.members.map(m => m && m.uid).filter(Boolean) : [])
+            .concat(state.userProfile && state.userProfile.uid ? [state.userProfile.uid] : [])
+        ));
         await window.RA_FIREBASE.db.collection('trips').doc(trip.id).set({
           ...cleanTrip,
+          memberUids,
           _lastClientId: window.RA_SYNC.clientId,
           updatedAt: firebase.firestore.FieldValue.serverTimestamp()
         }, { merge: true });
-      } catch (e) { console.warn('Cloud trip sync failed:', e); }
+      } catch (e) {
+        raReportSyncError('Cloud sync failed — changes saved locally only. Check connection or permissions.', e);
+      }
     }
 
     function raWatchActiveTrip() {
@@ -160,7 +190,7 @@
         } finally {
           window.RA_SYNC.applyingRemote = false;
         }
-      }, err => console.warn('Live trip listener error:', err));
+      }, err => raReportSyncError('Live sync paused — refresh or check connection.', err));
     }
 
     window.RA_PENDING_JOIN_CODE = null;
@@ -952,7 +982,7 @@
     if (!state.userGeo) state.userGeo = null;
     let pendingOtp = null;
     state.trips.forEach(t => {
-      if (!t.inviteCode) t.inviteCode = 'RA-' + Math.random().toString(36).slice(2, 6).toUpperCase();
+      if (!t.inviteCode) t.inviteCode = raGenerateInviteCode();
       if (!Array.isArray(t.messages)) t.messages = [];
       if (!Array.isArray(t.suggestions)) {
         const hasWayanad = (t.days || []).some(d => (d.destinationName || '').toLowerCase() === 'wayanad');
@@ -1301,13 +1331,13 @@
         } catch (e) {}
         if (window.RA_FIREBASE && window.RA_FIREBASE.enabled && window.RA_FIREBASE.db) {
           try {
-            const snap = await window.RA_FIREBASE.db.collection('trips').get();
+            const snap = await window.RA_FIREBASE.db.collection('trips').where('memberUids', 'array-contains', user.uid).get();
             const cloudMine = [];
             snap.forEach(doc => {
               const d = doc.data();
-              if (!d || !Array.isArray(d.members)) return;
-              const isMem = d.members.some(m => (user.uid && m.uid === user.uid) || (user.email && m.email === user.email) || (profile.phone && m.phone === profile.phone));
-              if (isMem) { delete d._lastClientId; delete d.updatedAt; cloudMine.push(d); }
+              if (!d) return;
+              delete d._lastClientId; delete d.updatedAt;
+              cloudMine.push(d);
             });
             if (cloudMine.length > 0) userTrips = cloudMine;
           } catch (e) {}
@@ -2541,7 +2571,7 @@
 
     function renderMembersTab(container) {
       const trip = getTrip();
-      if (!trip.inviteCode) trip.inviteCode = 'RA-' + Math.random().toString(36).slice(2, 6).toUpperCase();
+      if (!trip.inviteCode) trip.inviteCode = raGenerateInviteCode();
       trip.liveLocations = trip.liveLocations || {};
       const inviteUrl = `${window.location.origin && window.location.origin.startsWith('http') ? window.location.origin + window.location.pathname : 'https://atlas.app/'}?join=${encodeURIComponent(trip.inviteCode)}`;
       const myLoc = trip.liveLocations.m1;
@@ -2608,7 +2638,7 @@
 
       container.querySelector('#mem-copy-link').addEventListener('click', () => copyTextSafe(inviteUrl));
       container.querySelector('#mem-regen-link').addEventListener('click', () => {
-        trip.inviteCode = 'RA-' + Math.random().toString(36).slice(2, 6).toUpperCase();
+        trip.inviteCode = raGenerateInviteCode();
         saveState(); renderMembersTab(container); if (window.lucide) lucide.createIcons(); showToast('New invite link generated', 'success');
       });
       container.querySelector('#mem-toggle-gps').addEventListener('click', () => {
@@ -2722,7 +2752,7 @@
         matchedPlaces.slice(nDays).forEach((p, idx) => days[idx % nDays].places.push({ ...p, id: uid('pl'), votes: 1, votedByMe: true, mustVisit: false }));
       }
       const newTrip = {
-        id: uid('trip'), title, status: 'upcoming', startDate, inviteCode: 'RA-' + Math.random().toString(36).slice(2, 6).toUpperCase(),
+        id: uid('trip'), title, status: 'upcoming', startDate, inviteCode: raGenerateInviteCode(),
         defaultTransportMode: 'Driving + Walking', pace: state.landPrefs.pace,
         instructions: `Day 1: ${dest}. ${state.landPrefs.style}. ${state.landPrefs.pace} pace.`,
         members: [{ id: 'm1', name: 'You', initials: 'YO', color: '#0f766e', role: 'Organizer' }],
@@ -2810,7 +2840,7 @@
               <h3 class="text-sm font-bold text-slate-900">Bookings &amp; Reservations</h3>
               <p class="text-xs text-slate-500">Track hotels, trains, flights, and safari permits tied to this trip.</p>
             </div>
-            <button id="btn-add-booking" class="px-3 py-1.5 rounded-lg bg-brand-700 hover:bg-brand-800 text-white text-xs font-semibold transition">+ Add Booking</button>
+            <button id="btn-add-booking" class="px-3 py-1.5 rounded-lg bg-brand-700 hover:bg-brand-800 text-white text-xs font-semibold transition">+ Add Existing Booking</button>
           </div>
           ${trip.bookings.length === 0 ? `<div class="py-8 text-center text-xs text-slate-400">No bookings added yet.</div>` : `
             <div class="space-y-2">
@@ -3725,7 +3755,7 @@
       const trip = getTrip();
       openModal(`
         <div class="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between">
-          <h3 class="text-sm font-bold">Add Booking</h3>
+          <h3 class="text-sm font-bold">Add Existing Booking</h3>
           <button onclick="closeModal()" class="p-1 rounded-lg hover:bg-slate-100"><i data-lucide="x" class="w-4 h-4"></i></button>
         </div>
         <form id="bk-form" class="p-5 space-y-3 text-xs">
@@ -3745,7 +3775,7 @@
             <input id="bk-photo-input" type="file" accept="image/*" class="w-full text-[11px] file:mr-2 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:bg-brand-50 file:text-brand-700 file:font-semibold hover:file:bg-brand-100" />
             <div id="bk-photo-preview" class="hidden mt-2 flex items-center gap-2 text-[11px] text-emerald-700 font-medium"><img id="bk-photo-img" class="w-12 h-12 rounded-lg object-cover border border-slate-200" /><span>Ticket photo ready to share with group</span></div>
           </div>
-          <div class="pt-2 flex justify-end gap-2"><button type="button" onclick="closeModal()" class="px-4 py-2 rounded-lg border border-slate-200 font-semibold">Cancel</button><button type="submit" class="px-4 py-2 rounded-lg bg-brand-700 text-white font-semibold">Save Booking</button></div>
+          <div class="pt-2 flex justify-end gap-2"><button type="button" onclick="closeModal()" class="px-4 py-2 rounded-lg border border-slate-200 font-semibold">Cancel</button><button type="submit" class="px-4 py-2 rounded-lg bg-brand-700 text-white font-semibold">Save Booking Record</button></div>
         </form>`);
       let ticketDataUrl = '';
       document.getElementById('bk-photo-input').addEventListener('change', ev => {
@@ -3790,7 +3820,7 @@
           trip.expenses = trip.expenses || [];
           trip.expenses.push({ id: uid('ex'), linkedRef: `bk:${bkId}`, title: `${bkTitle} (${bkType})`, category: exCat, note: '', paidBy: 'm1', amount: bkCost });
         }
-        saveState(); closeModal(); renderCenterTabs(); showToast('Booking & ticket saved for trip members', 'success');
+        saveState(); closeModal(); renderCenterTabs(); showToast('Booking record & ticket saved for trip members', 'success');
       });
     }
 
@@ -4038,7 +4068,7 @@
 
     function openShareModal() {
       const trip = getTrip();
-      if (!trip.inviteCode) trip.inviteCode = 'RA-' + Math.random().toString(36).slice(2, 6).toUpperCase();
+      if (!trip.inviteCode) trip.inviteCode = raGenerateInviteCode();
       const inviteUrl = `${window.location.origin && window.location.origin.startsWith('http') ? window.location.origin + window.location.pathname : 'https://atlas.app/'}?join=${encodeURIComponent(trip.inviteCode)}`;
       const summary = `${trip.title}\nJoin link: ${inviteUrl}\n` + trip.days.map(d => `Day ${d.dayNumber} (${d.destinationName}): ${d.places.map(p => p.name).join(' → ')}`).join('\n');
       openModal(`
@@ -4101,7 +4131,7 @@
       document.getElementById('btn-copy-invite').addEventListener('click', () => copyTextSafe(inviteUrl));
       document.getElementById('btn-copy-summary').addEventListener('click', () => copyTextSafe(summary));
       document.getElementById('btn-regen-code').addEventListener('click', () => {
-        trip.inviteCode = 'RA-' + Math.random().toString(36).slice(2, 6).toUpperCase();
+        trip.inviteCode = raGenerateInviteCode();
         saveState(); openShareModal(); showToast('New invite link generated', 'success');
       });
       document.querySelectorAll('.rm-member-btn').forEach(b => b.addEventListener('click', () => {
