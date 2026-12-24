@@ -1711,7 +1711,7 @@
                         </div>
                         <button data-jump-day="${d.dayNumber}" class="jump-day-btn px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-[11px] font-semibold text-slate-700 shrink-0 transition">Open Day</button>
                       </div>
-                      <p class="text-xs text-slate-600 mt-1.5">${d.places.length} stops · ${stats.km.toFixed(1)} km · ${formatMins(stats.visitMins)} sightseeing ${d.stay ? `· Stay: <strong>${escapeHtml(d.stay.name)}</strong>` : '· <span class="text-amberwarm-700">No stay set</span>'}</p>
+                      <p class="text-xs text-slate-600 mt-1.5">${d.places.length} stops · ${stats.km.toFixed(1)} km · ${formatMins(stats.visitMins)} sightseeing ${d.stay ? `· Stay: <strong>${escapeHtml(d.stay.name)}</strong>${d.stay.inheritedFromDay ? ` <span class="text-[10px] px-1.5 py-0.5 rounded bg-amberwarm-100 text-amberwarm-800 font-semibold">Same as D${d.stay.inheritedFromDay}</span>` : ''}` : '· <span class="text-amberwarm-700">No stay set</span>'}</p>
                       <div class="flex flex-wrap gap-1.5 mt-2.5">
                         ${d.places.map((p, i) => `<span class="px-2 py-0.5 rounded-md bg-slate-50 border border-slate-200 text-[11px] text-slate-700">${i + 1}. ${escapeHtml(p.name)}</span>`).join('')}
                       </div>
@@ -1770,7 +1770,7 @@
                 </span>
                 <div class="min-w-0">
                   ${day.stay ? `
-                    <div class="text-xs font-bold text-slate-900 truncate">${escapeHtml(day.stay.name)}</div>
+                    <div class="text-xs font-bold text-slate-900 truncate flex items-center gap-1.5">${escapeHtml(day.stay.name)}${day.stay.inheritedFromDay ? `<span class="text-[10px] px-1.5 py-0.5 rounded bg-amberwarm-200/80 text-amberwarm-900 font-semibold shrink-0">Same as Day ${day.stay.inheritedFromDay}</span>` : ''}</div>
                     <div class="text-[11px] text-slate-600 truncate">${escapeHtml(day.stay.address || `${day.stay.lat.toFixed(4)}, ${day.stay.lng.toFixed(4)}`)} · Route origin${day.stay.returnToStay ? ' & return' : ''}</div>
                   ` : `
                     <div class="text-xs font-semibold text-slate-700">No overnight stay set</div>
@@ -1894,6 +1894,135 @@
         || /^(gujarat|kerala|karnataka|tamil nadu|rajasthan|goa|himachal pradesh|uttarakhand|telangana|india)$/.test(l);
     }
 
+    let liveDiscoverSeq = 0;
+
+    function canonicalPlaceKey(name) {
+      let s = (name || '').toLowerCase();
+      s = s.replace(/\([^)]*\)/g, ' ');
+      s = s.replace(/,\s*(tamil nadu|kerala|karnataka|rajasthan|goa|gujarat|maharashtra|himachal pradesh|uttarakhand|andhra pradesh|telangana|west bengal|uttar pradesh|madhya pradesh|punjab|bihar|odisha|assam|india|nilgiris|ooty|coonoor|jaipur|mysuru|kochi|varkala|wayanad|hyderabad|chennai)\b.*$/gi, ' ');
+      s = s.replace(/\s*-\s*(nilgiris|ooty|coonoor|tamil nadu|kerala|karnataka|india).*$/gi, ' ');
+      s = s.replace(/\b(the|a|an|of|at|in|near|by)\b/g, ' ');
+      return s.replace(/[^a-z0-9]+/g, ' ').trim();
+    }
+
+    function placeQualityScore(p) {
+      let score = 0;
+      if (!p.isFallback && p.imageUrl) score += 100;
+      if ((p.description || '').length > 60) score += 20;
+      if (!p.isLive) score += 15; // curated catalog beats raw live entry
+      if (String(p.id || '').startsWith('wiki-')) score += 10;
+      score += Number(p.rating || 4);
+      return score;
+    }
+
+    function dedupePlacesList(list) {
+      const result = [];
+      for (const item of list) {
+        if (!item || !item.name) continue;
+        const rawNorm = normalizeName(item.name);
+        const canon = canonicalPlaceKey(item.name);
+        const lat = Number(item.lat), lng = Number(item.lng);
+        const hasCoords = Number.isFinite(lat) && Number.isFinite(lng);
+
+        let dupIdx = -1;
+        for (let i = 0; i < result.length; i++) {
+          const ex = result[i];
+          const exNorm = normalizeName(ex.name);
+          const exCanon = canonicalPlaceKey(ex.name);
+          if (rawNorm && rawNorm === exNorm) { dupIdx = i; break; }
+          if (canon && exCanon && (canon === exCanon)) { dupIdx = i; break; }
+          const exLat = Number(ex.lat), exLng = Number(ex.lng);
+          if (hasCoords && Number.isFinite(exLat) && Number.isFinite(exLng)) {
+            const dKm = haversineDistanceKm(lat, lng, exLat, exLng);
+            if (dKm < 0.15) { dupIdx = i; break; } // exact same spot (<150m)
+            if (dKm < 0.8 && canon && exCanon) {
+              const tA = new Set(canon.split(' ').filter(w => w.length > 2));
+              const tB = new Set(exCanon.split(' ').filter(w => w.length > 2));
+              const common = [...tA].filter(w => tB.has(w)).length;
+              const minSize = Math.min(tA.size, tB.size);
+              if (minSize > 0 && common >= Math.max(1, Math.floor(minSize * 0.6))) { dupIdx = i; break; }
+            }
+          }
+        }
+
+        if (dupIdx === -1) {
+          result.push(item);
+        } else if (placeQualityScore(item) > placeQualityScore(result[dupIdx])) {
+          result[dupIdx] = item;
+        }
+      }
+      return result;
+    }
+
+    async function geocodePlaceSmart(query, nearCity = '', signal) {
+      const qRaw = (query || '').trim();
+      if (!qRaw) return null;
+      const qLow = qRaw.toLowerCase();
+
+      // 1) Check exact/partial match in curated catalog & live discovery cache
+      const allKnown = [...DISCOVERY_CATALOG, ...(Array.isArray(liveDiscoveryResults) ? liveDiscoveryResults : [])];
+      const knownMatch = allKnown.find(p => {
+        const pn = (p.name || '').toLowerCase();
+        return pn === qLow || (qLow.length >= 5 && (pn.includes(qLow) || qLow.includes(pn)));
+      });
+      if (knownMatch && Number.isFinite(Number(knownMatch.lat)) && Number.isFinite(Number(knownMatch.lng))) {
+        return {
+          name: knownMatch.name,
+          address: knownMatch.destinationName || nearCity || '',
+          lat: Number(knownMatch.lat),
+          lng: Number(knownMatch.lng),
+          category: knownMatch.category,
+          imageUrl: knownMatch.imageUrl,
+          isFallback: knownMatch.isFallback,
+          description: knownMatch.description
+        };
+      }
+
+      // 2) Check local Indian hubs directly
+      const exactHub = INDIA_HUBS.find(h => h.name.toLowerCase() === qLow);
+      if (exactHub) {
+        return { name: exactHub.name, address: `${exactHub.name}, India`, lat: exactHub.lat, lng: exactHub.lng };
+      }
+
+      // 3) Query Nominatim with smart candidate queries (exact query first, then with city context)
+      const queriesToTry = [];
+      if (nearCity && !qLow.includes(nearCity.toLowerCase())) {
+        queriesToTry.push(`${qRaw}, ${nearCity}, India`);
+      }
+      queriesToTry.push(`${qRaw}, India`);
+      for (const candidateQ of queriesToTry) {
+        try {
+          const nu = `https://nominatim.openstreetmap.org/search?format=json&countrycodes=in&limit=1&q=${encodeURIComponent(candidateQ)}`;
+          const r = await fetch(nu, { signal });
+          if (r.ok) {
+            const arr = await r.json();
+            if (Array.isArray(arr) && arr[0] && Number.isFinite(Number(arr[0].lat)) && Number.isFinite(Number(arr[0].lon))) {
+              return {
+                name: arr[0].name || qRaw,
+                address: (arr[0].display_name || '').split(',').slice(0, 3).join(', ').trim(),
+                lat: Number(arr[0].lat),
+                lng: Number(arr[0].lon)
+              };
+            }
+          }
+        } catch (e) { if (e.name === 'AbortError') return null; }
+      }
+
+      // 4) Wikipedia coordinates fallback
+      try {
+        const wu = `https://en.wikipedia.org/w/api.php?origin=*&action=query&format=json&generator=search&gsrnamespace=0&gsrlimit=1&gsrsearch=${encodeURIComponent(qRaw + (nearCity ? ' ' + nearCity : ''))}&prop=coordinates`;
+        const wr = await fetch(wu, { signal });
+        if (wr.ok) {
+          const wd = await wr.json();
+          const pg = Object.values((wd && wd.query && wd.query.pages) || {})[0];
+          if (pg && pg.coordinates && pg.coordinates[0]) {
+            return { name: pg.title || qRaw, address: `${nearCity || pg.title}, India`, lat: pg.coordinates[0].lat, lng: pg.coordinates[0].lon };
+          }
+        }
+      } catch (e) {}
+      return null;
+    }
+
     function haversineDistanceKm(lat1, lon1, lat2, lon2) {
       const R = 6371;
       const toRad = d => d * Math.PI / 180;
@@ -1931,13 +2060,15 @@
       return null;
     }
 
-    async function searchIndiaWidePlaces(queryText, container) {
+    async function searchIndiaWidePlaces(queryText, container, opts = {}) {
       const q = (queryText || '').trim();
       if (!q) { showToast('Enter any city or tourist place in India', 'error'); return; }
+      const forceRefresh = Boolean(opts && opts.forceRefresh);
       const radiusCap = Math.min(200, Math.max(30, Number(state.ideasRadiusKm || 30)));
       const cacheKey = `${q.toLowerCase()}::${radiusCap}`;
-      if (discoveryCache.has(cacheKey)) {
-        liveDiscoveryResults = discoveryCache.get(cacheKey);
+      if (!forceRefresh && discoveryCache.has(cacheKey)) {
+        const cached = discoveryCache.get(cacheKey) || [];
+        liveDiscoveryResults = dedupePlacesList(cached.filter(p => !Number.isFinite(Number(p.distanceFromCityKm)) || Number(p.distanceFromCityKm) <= radiusCap));
         liveDiscoveryQueryLabel = q.replace(/\b\w/g, c => c.toUpperCase());
         liveDiscoveryLoading = false;
         renderIdeasTab(container); if (window.lucide) lucide.createIcons();
@@ -1945,12 +2076,15 @@
       }
       if (liveDiscoverAbort) liveDiscoverAbort.abort();
       liveDiscoverAbort = new AbortController();
+      const mySeq = ++liveDiscoverSeq;
+      liveDiscoveryResults = []; // Clear immediately so previous radius places never linger!
       liveDiscoveryLoading = true;
       liveDiscoveryQueryLabel = q.replace(/\b\w/g, c => c.toUpperCase());
       renderIdeasTab(container); if (window.lucide) lucide.createIcons();
 
       try {
         const hub = await geocodeIndianCity(q, liveDiscoverAbort.signal);
+        if (mySeq !== liveDiscoverSeq) return;
         const fetchWiki = async (params) => {
           const u = `https://en.wikipedia.org/w/api.php?origin=*&action=query&format=json&${params}&prop=coordinates|pageimages|extracts&pithumbsize=480&exintro=1&explaintext=1&exchars=160`;
           const r = await fetch(u, { signal: liveDiscoverAbort.signal });
@@ -1960,30 +2094,45 @@
         };
 
         let pages = [];
-        // 1) Wikipedia GeoSearch around resolved city/village coordinates (10 km API max per point)
+        // 1) Wikipedia GeoSearch around center + compass ring (10 km API max per point -> covers full 30-200 km!)
         if (hub) {
-          const geoPages = await fetchWiki(`generator=geosearch&ggscoord=${hub.lat}|${hub.lng}&ggsradius=10000&ggslimit=40`);
-          pages.push(...geoPages);
-          // 1b) When radius > 30 km, also query up to 4 nearby Indian hubs within radiusCap so wider radii return real regional places!
-          if (radiusCap > 30 && Array.isArray(INDIA_HUBS)) {
+          const geoCalls = [fetchWiki(`generator=geosearch&ggscoord=${hub.lat}|${hub.lng}&ggsradius=10000&ggslimit=50`).catch(() => [])];
+          // Compass ring points at ~13 km (for 30 km+) or ~25 km (for 50 km+) to catch real nearby waterfalls/lakes/parks
+          const ringDistKm = Math.min(28, Math.max(12, Math.round(radiusCap * 0.42)));
+          const dLat = ringDistKm / 111;
+          const dLng = ringDistKm / (111 * Math.max(0.25, Math.cos(hub.lat * Math.PI / 180)));
+          const ringPoints = [
+            [hub.lat + dLat, hub.lng],
+            [hub.lat - dLat, hub.lng],
+            [hub.lat, hub.lng + dLng],
+            [hub.lat, hub.lng - dLng]
+          ];
+          ringPoints.forEach(([rlat, rlng]) => {
+            geoCalls.push(fetchWiki(`generator=geosearch&ggscoord=${rlat.toFixed(4)}|${rlng.toFixed(4)}&ggsradius=10000&ggslimit=25`).catch(() => []));
+          });
+          // 1b) When radius >= 50 km, also query up to 5 nearby Indian hubs within radiusCap
+          if (radiusCap >= 50 && Array.isArray(INDIA_HUBS)) {
             const nearbyHubs = INDIA_HUBS
               .map(h => ({ h, d: haversineDistanceKm(hub.lat, hub.lng, h.lat, h.lng) }))
-              .filter(x => x.d >= 18 && x.d <= radiusCap)
+              .filter(x => x.d >= 16 && x.d <= radiusCap)
               .sort((a, b) => a.d - b.d)
-              .slice(0, 4);
-            const extraBatches = await Promise.all(nearbyHubs.map(x =>
-              fetchWiki(`generator=geosearch&ggscoord=${x.h.lat}|${x.h.lng}&ggsradius=10000&ggslimit=15`).catch(() => [])
-            ));
-            extraBatches.forEach(b => pages.push(...b));
+              .slice(0, 5);
+            nearbyHubs.forEach(x => {
+              geoCalls.push(fetchWiki(`generator=geosearch&ggscoord=${x.h.lat}|${x.h.lng}&ggsradius=10000&ggslimit=20`).catch(() => []));
+            });
           }
+          const geoBatches = await Promise.all(geoCalls);
+          geoBatches.forEach(b => pages.push(...b));
         }
-        // 2) Targeted landmark Wikipedia search (catches notable forts/falls/lakes/beaches within radiusCap)
-        const textPages = await fetchWiki(`generator=search&gsrnamespace=0&gsrsearch=${encodeURIComponent(q + ' palace OR fort OR stepwell OR temple OR lake OR museum OR bazaar OR viewpoint OR waterfall OR garden OR park OR hill OR beach')}&gsrlimit=20`);
-        pages.push(...textPages);
+        // 2) Targeted landmark Wikipedia search
+        const textBatches = await Promise.all([
+          fetchWiki(`generator=search&gsrnamespace=0&gsrsearch=${encodeURIComponent(q + ' tourist OR palace OR fort OR lake OR waterfall OR garden OR viewpoint OR temple OR museum OR beach OR peak OR park')}&gsrlimit=25`).catch(() => []),
+          fetchWiki(`generator=search&gsrnamespace=0&gsrsearch=${encodeURIComponent(q + ' hill station OR sanctuary OR dam OR caves OR heritage OR botanical')}&gsrlimit=15`).catch(() => [])
+        ]);
+        textBatches.forEach(b => pages.push(...b));
+        if (mySeq !== liveDiscoverSeq) return;
 
         const mapped = [];
-        const seen = new Set();
-
         for (const pg of pages) {
           if (!pg || !pg.title || isGenericWikiTitle(pg.title, q)) continue;
           const coord = (pg.coordinates && pg.coordinates[0]) ? pg.coordinates[0] : null;
@@ -1993,15 +2142,10 @@
             distFromCity = haversineDistanceKm(hub.lat, hub.lng, coord.lat, coord.lon);
             if (distFromCity > radiusCap) continue;
           }
-          const norm = normalizeName(pg.title);
-          if (seen.has(norm)) continue;
-          if (mapped.some(m => haversineDistanceKm(m.lat, m.lng, coord.lat, coord.lon) < 0.25 && normalizeName(m.name).slice(0, 6) === norm.slice(0, 6))) continue;
-          seen.add(norm);
-
-          const isPopular = /beach|cliff|fort|palace|temple|waterfall|peak|museum|dam|park/.test(pg.title.toLowerCase()) && Boolean(pg.thumbnail && pg.thumbnail.source);
+          const isPopular = /beach|cliff|fort|palace|temple|waterfall|peak|museum|dam|park|garden|lake/.test(pg.title.toLowerCase()) && Boolean(pg.thumbnail && pg.thumbnail.source);
           const isHidden = !isPopular || /backwater|kappil|cliff|caves|sanctuary|reserve|valley|viewpoint|island|dweep|fall/i.test(pg.title);
           const crowdLevel = isPopular ? 'popular' : (isHidden ? 'low' : 'moderate');
-          const catName = /beach/i.test(pg.title) ? 'Viewpoint' : /lake|dam|backwater/i.test(pg.title) ? 'Lake' : /fort/i.test(pg.title) ? 'Fort' : /palace/i.test(pg.title) ? 'Palace' : /fall/i.test(pg.title) ? 'Waterfall' : /park|sanctuary|reserve/i.test(pg.title) ? 'Nature Reserve' : /peak|hill/i.test(pg.title) ? 'Peak' : /cave/i.test(pg.title) ? 'Caves' : /museum/i.test(pg.title) ? 'Museum' : /garden/i.test(pg.title) ? 'Garden' : 'Heritage';
+          const catName = /beach/i.test(pg.title) ? 'Viewpoint' : /lake|dam|backwater|boat/i.test(pg.title) ? 'Lake' : /fort/i.test(pg.title) ? 'Fort' : /palace/i.test(pg.title) ? 'Palace' : /fall/i.test(pg.title) ? 'Waterfall' : /park|sanctuary|reserve|forest/i.test(pg.title) ? 'Nature Reserve' : /peak|hill|point/i.test(pg.title) ? 'Peak' : /cave/i.test(pg.title) ? 'Caves' : /museum/i.test(pg.title) ? 'Museum' : /garden/i.test(pg.title) ? 'Garden' : 'Heritage';
 
           mapped.push({
             id: `wiki-${pg.pageid}`,
@@ -2023,27 +2167,30 @@
           });
         }
 
-        // 3) Nominatim Bounded POI Search — discovers rural viewpoints, village waterfalls, hidden forts & offbeat beaches!
+        // 3) Nominatim Bounded POI Search — discovers rural viewpoints, waterfalls, forests, gardens & hidden forts
         if (hub) {
-          const degDelta = Math.min(1.6, Math.max(0.18, radiusCap / 111));
+          const degDelta = Math.min(1.8, Math.max(0.18, radiusCap / 111));
           const vb = `${hub.lng - degDelta},${hub.lat + degDelta},${hub.lng + degDelta},${hub.lat - degDelta}`;
           const poiQueries = [
+            { q: 'tourist attraction', cat: 'Heritage' },
             { q: 'viewpoint', cat: 'Viewpoint' },
             { q: 'waterfall', cat: 'Waterfall' },
-            { q: 'fort', cat: 'Fort' },
+            { q: 'lake', cat: 'Lake' },
             { q: 'garden', cat: 'Garden' },
-            { q: 'museum', cat: 'Museum' },
-            { q: 'lake', cat: 'Lake' }
+            { q: 'park', cat: 'Nature Reserve' },
+            { q: 'fort', cat: 'Fort' },
+            { q: 'museum', cat: 'Museum' }
           ];
           const nomResults = await Promise.all(poiQueries.map(async pq => {
             try {
-              const nu = `https://nominatim.openstreetmap.org/search?format=json&countrycodes=in&bounded=1&viewbox=${vb}&limit=6&q=${encodeURIComponent(pq.q)}`;
+              const nu = `https://nominatim.openstreetmap.org/search?format=json&countrycodes=in&bounded=1&viewbox=${vb}&limit=8&q=${encodeURIComponent(pq.q)}`;
               const nr = await fetch(nu, { signal: liveDiscoverAbort.signal });
               if (!nr.ok) return [];
               const arr = await nr.json();
               return (Array.isArray(arr) ? arr : []).map(it => ({ it, cat: pq.cat }));
             } catch (e) { return []; }
           }));
+          if (mySeq !== liveDiscoverSeq) return;
           for (const group of nomResults) {
             for (const { it, cat } of group) {
               const nm = (it.name || (it.display_name || '').split(',')[0] || '').trim();
@@ -2052,10 +2199,6 @@
               if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue;
               const dist = haversineDistanceKm(hub.lat, hub.lng, lat, lng);
               if (dist > radiusCap) continue;
-              const norm = normalizeName(nm);
-              if (seen.has(norm)) continue;
-              if (mapped.some(m => haversineDistanceKm(m.lat, m.lng, lat, lng) < 0.35)) continue;
-              seen.add(norm);
               mapped.push({
                 id: `osm-${it.place_id || uid('osm')}`,
                 name: nm,
@@ -2077,14 +2220,16 @@
           }
         }
 
-        discoveryCache.set(cacheKey, mapped);
-        liveDiscoveryResults = mapped;
+        if (mySeq !== liveDiscoverSeq) return;
+        const deduped = dedupePlacesList(mapped).sort((a, b) => (a.distanceFromCityKm ?? 999) - (b.distanceFromCityKm ?? 999));
+        discoveryCache.set(cacheKey, deduped);
+        liveDiscoveryResults = deduped;
         liveDiscoveryLoading = false;
         renderIdeasTab(container); if (window.lucide) lucide.createIcons();
-        if (mapped.length === 0) showToast(`No strictly within-${radiusCap} km live spots found for "${q}"`, 'error');
-        else showToast(`Loaded ${mapped.length} verified places within ${radiusCap} km of ${q}`, 'success');
+        if (deduped.length === 0) showToast(`No strictly within-${radiusCap} km live spots found for "${q}"`, 'error');
+        else showToast(`Loaded ${deduped.length} unique places within ${radiusCap} km of ${q}`, 'success');
       } catch (err) {
-        if (err.name === 'AbortError') return;
+        if (err.name === 'AbortError' || mySeq !== liveDiscoverSeq) return;
         liveDiscoveryLoading = false;
         renderIdeasTab(container); if (window.lucide) lucide.createIcons();
         showToast('Live search is offline — showing verified local catalog within radius.', 'error');
@@ -2236,7 +2381,7 @@
       const q = (state.ideasSearch || '').trim().toLowerCase();
       const radiusKm = Math.min(200, Math.max(30, Number(state.ideasRadiusKm || 30)));
       const sortMode = state.ideasSortMode || 'popular';
-      const allSource = [...DISCOVERY_CATALOG, ...liveDiscoveryResults.filter(lp => !DISCOVERY_CATALOG.some(cp => normalizeName(cp.name) === normalizeName(lp.name)))];
+      const allSource = dedupePlacesList([...DISCOVERY_CATALOG, ...liveDiscoveryResults]);
 
       const tripDests = Array.from(new Set(trip.days.map(d => d.destinationName).filter(Boolean)));
       if (!['This Trip', 'Liked', 'Suggested'].includes(state.ideasDest)) {
@@ -2474,20 +2619,11 @@
         const newR = Math.min(200, Math.max(30, Number(b.dataset.radiusKm || 30)));
         state.ideasRadiusKm = newR;
         saveState();
-        if (state.ideasDest === 'This Trip' && !usingGpsRef) {
-          const cacheKey = `${targetCityName.toLowerCase()}::${newR}`;
-          if (!discoveryCache.has(cacheKey)) {
-            searchIndiaWidePlaces(targetCityName, container);
-            return;
-          }
-          // Strictly filter cached results to the newly selected radius
-          const cached = discoveryCache.get(cacheKey) || [];
-          liveDiscoveryResults = cached.filter(p => {
-            if (!cityHub) return true;
-            const lat = Number(p.lat), lng = Number(p.lng);
-            if (!Number.isFinite(lat) || !Number.isFinite(lng)) return false;
-            return haversineDistanceKm(cityHub.lat, cityHub.lng, lat, lng) <= newR;
-          });
+        if (state.ideasDest === 'This Trip' && !usingGpsRef && targetCityName) {
+          // Always clear stale results and reload fresh places strictly for the clicked radius
+          liveDiscoveryResults = [];
+          searchIndiaWidePlaces(targetCityName, container, { forceRefresh: true });
+          return;
         }
         renderIdeasTab(container); if (window.lucide) lucide.createIcons();
       }));
@@ -3489,6 +3625,89 @@
     // 6. AI INSTRUCTION HANDLER (Deterministic Multi-Destination Parser)
     // =========================================================================
 
+    function parseDurationToMin(str) {
+      if (!str) return 60;
+      let total = 0;
+      const hrM = str.match(/(\d+(?:\.\d+)?)\s*(?:hr|hrs|hour|hours|h)\b/i);
+      const minM = str.match(/(\d+)\s*(?:min|mins|minute|minutes|m)\b/i);
+      if (hrM) total += Math.round(parseFloat(hrM[1]) * 60);
+      if (minM) total += parseInt(minM[1], 10);
+      return total >= 10 && total <= 600 ? total : 60;
+    }
+
+    function parseBulkPlacesFromPrompt(rawText) {
+      // Strip trailing/leading command phrases so place names stay clean
+      let cleaned = rawText
+        .replace(/\b(please|can you|could you|kindly)\b/gi, ' ')
+        .replace(/\b(add|put|include|insert|schedule|append)\s+(?:these|them|all|the above|following|places|stops)?\s*(?:to|in|on|into|for)?\s*(?:my\s*)?(?:day\s*\d+|d\d+)?\s*$/i, ' ')
+        .replace(/^\s*(?:add|put|include|insert|schedule)\s+(?:to|in|on|into|for)?\s*(?:my\s*)?(?:day\s*\d+|d\d+)\s*[:\-]?\s*/i, ' ')
+        .trim();
+
+      // Pattern 1: Google Maps lettered route format: "A Place 1 3 hr 4 min B Place 2 20 min C Place 3 ..."
+      const letterSplit = cleaned.split(/(?:^|\s)[A-Z]\s+(?=[A-Z0-9])/);
+      let items = [];
+      if (letterSplit.length >= 3 && /^[A-Z]\s+/.test(cleaned)) {
+        items = letterSplit.map(s => s.trim()).filter(Boolean);
+      } else {
+        // Pattern 2: Numbered / bulleted / newline / semicolon / comma-separated list
+        const lines = cleaned.split(/[\n;|]+/).map(s => s.replace(/^\s*(?:[\-•*]|\d+[.)]|[A-Z][.)])\s+/, '').trim()).filter(s => s.length >= 2);
+        if (lines.length >= 2) {
+          items = lines;
+        } else if (/,/.test(cleaned) && /\b(add|put|include|insert)\b/i.test(rawText)) {
+          items = cleaned
+            .replace(/^\s*(?:add|put|include|insert)\s+/i, '')
+            .split(',')
+            .map(s => s.replace(/\b(?:and|to|in|on|my|day\s*\d+|d\d+)\b/gi, '').trim())
+            .filter(s => s.length >= 3);
+        }
+      }
+
+      const parsed = [];
+      for (const rawItem of items) {
+        // Extract trailing/inline duration like "3 hr 4 min" or "20 min"
+        const durMatch = rawItem.match(/(?:\d+(?:\.\d+)?\s*(?:hr|hrs|hour|hours|h)\s*)?(?:\d+\s*(?:min|mins|minute|minutes|m))\b/i);
+        const durMin = durMatch ? parseDurationToMin(durMatch[0]) : 60;
+        let name = rawItem
+          .replace(/(?:\d+(?:\.\d+)?\s*(?:hr|hrs|hour|hours|h)\s*)?\d+\s*(?:min|mins|minute|minutes|m)\b/gi, '')
+          .replace(/\b(add these|to my day\s*\d+|to day\s*\d+|for day\s*\d+|on day\s*\d+)\b/gi, '')
+          .replace(/^[\s,\-–:]+|[\s,\-–:]+$/g, '')
+          .trim();
+        if (name.length >= 3) parsed.push({ name, durationMin: durMin });
+      }
+      return parsed;
+    }
+
+    function detectTargetDayNumber(lower, trip) {
+      const m = lower.match(/\b(?:day|d)\s*(\d{1,2})\b/);
+      if (m) return Math.max(1, Math.min(14, Number(m[1])));
+      if (state.selectedDay && state.selectedDay !== 'overview' && state.selectedDay !== 'unplanned') {
+        return Number(state.selectedDay);
+      }
+      return trip.days[0]?.dayNumber || 1;
+    }
+
+    function ensureDayExists(trip, dayNum) {
+      let target = trip.days.find(d => d.dayNumber === dayNum);
+      if (!target) {
+        const dest = trip.days[trip.days.length - 1]?.destinationName || 'Trip';
+        const baseDate = new Date(trip.startDate || todayIso());
+        for (let n = trip.days.length + 1; n <= dayNum; n++) {
+          const dt = new Date(baseDate.getTime() + (n - 1) * 86400000);
+          target = {
+            dayNumber: n,
+            dateLabel: dt.toLocaleDateString('en-IN', { day: 'numeric', month: 'short' }),
+            destinationName: dest,
+            places: [],
+            stay: trip.days[0]?.stay ? { ...trip.days[0].stay, inheritedFromDay: 1 } : null,
+            notes: '',
+            transport: []
+          };
+          trip.days.push(target);
+        }
+      }
+      return target;
+    }
+
     function requireAuthForAI(featureName = 'AI Trip Planning') {
       if (state.userProfile && (state.userProfile.uid || state.userProfile.email || state.userProfile.phone)) return true;
       showToast(`Please sign in to unlock ${featureName}. Manual planning stays free!`, 'error');
@@ -3748,8 +3967,169 @@
           : `Audit note: ${mismatches.length ? `**Cross-town items:** ${mismatches.join(', ')}. ` : ''}${missingMust.length ? `**Missing must-visits:** ${missingMust.join(', ')}.` : ''}`;
       }
 
+      // Handle natural AI actions when primary rule blocks didn't match yet
       if (!reply) {
-        reply = 'Try typing **"plan my trip"**, **"plan my 3 day trip with toy train must"**, **"include Chembra Peak"**, **"optimize all routes"**, **"keep pace relaxed"**, or **"audit rules"**.';
+        const targetDayNum = detectTargetDayNumber(lower, trip);
+        const defaultCity = trip.days.find(d => d.dayNumber === targetDayNum)?.destinationName || trip.days[0]?.destinationName || '';
+
+        // A) Bulk list add (e.g. pasted Google Maps stops "A Place 1 ... B Place 2 ... add these to my day 2")
+        const wantsAdd = /\b(add|put|include|insert|schedule|append|keep)\b/.test(lower);
+        const bulkItems = wantsAdd ? parseBulkPlacesFromPrompt(text) : [];
+        if (bulkItems.length >= 2) {
+          const targetDay = ensureDayExists(trip, targetDayNum);
+          snapshotHistory(trip, `AI added ${bulkItems.length} stops to Day ${targetDay.dayNumber}`);
+          const addedNames = [];
+          const skippedNames = [];
+          for (const it of bulkItems) {
+            const exists = targetDay.places.some(p => canonicalPlaceKey(p.name) === canonicalPlaceKey(it.name));
+            if (exists) { skippedNames.push(it.name); continue; }
+            const geo = await geocodePlaceSmart(it.name, defaultCity);
+            const fallbackHub = INDIA_HUBS.find(h => h.name.toLowerCase() === defaultCity.toLowerCase()) || DESTINATIONS[defaultCity] || { lat: 11.41, lng: 76.70 };
+            const lat = geo ? geo.lat : (fallbackHub.lat + (Math.random() - 0.5) * 0.03);
+            const lng = geo ? geo.lng : (fallbackHub.lng + (Math.random() - 0.5) * 0.03);
+            const catName = /lake|dam|boat/i.test(it.name) ? 'Lake' : /fall/i.test(it.name) ? 'Waterfall' : /forest|park|tree/i.test(it.name) ? 'Nature Reserve' : /point|peak|hill/i.test(it.name) ? 'Peak' : /garden/i.test(it.name) ? 'Garden' : /fort/i.test(it.name) ? 'Fort' : /museum/i.test(it.name) ? 'Museum' : 'Heritage';
+            targetDay.places.push({
+              id: uid('pl'),
+              name: it.name,
+              destinationName: defaultCity || 'Trip',
+              category: (geo && geo.category) || catName,
+              lat, lng,
+              visitDurationMin: it.durationMin || 60,
+              openingHours: 'Check locally',
+              description: (geo && geo.description) || `Added via AI Planner for Day ${targetDay.dayNumber}.`,
+              imageUrl: (geo && geo.imageUrl) || makeLocationPlaceholder(it.name, defaultCity, catName),
+              isFallback: !(geo && geo.imageUrl && !geo.isFallback),
+              rating: 4.5, crowdLevel: 'moderate', votes: 1, votedByMe: true, mustVisit: false
+            });
+            addedNames.push(it.name);
+          }
+          state.selectedDay = targetDay.dayNumber;
+          state.centerTab = 'itinerary';
+          reply = addedNames.length > 0
+            ? `Added **${addedNames.length} stops** to **Day ${targetDay.dayNumber} (${targetDay.destinationName})**: ${addedNames.join(', ')}.${skippedNames.length ? ` Skipped duplicates: ${skippedNames.join(', ')}.` : ''}`
+            : `All of those places are already on Day ${targetDay.dayNumber}.`;
+        }
+        // B) Set stay via AI (e.g. "my stay is in Coonoor", "set stay to Taj Savoy Coonoor for day 1")
+        else if (/\b(stay|hotel|resort|hostel|homestay|lodge)\b/.test(lower) && /\b(at|in|is|to|set|add|change|update)\b/.test(lower)) {
+          const stayMatch = text.match(/(?:stay|hotel|resort|hostel|homestay|lodge)\s+(?:is\s+)?(?:at|in|to|:)?\s*([^,.]+?)(?:\s+(?:for|on)\s+day\s*\d+|\s*$)/i);
+          const stayQuery = stayMatch ? stayMatch[1].trim() : text.replace(/\b(my|set|add|update|change|stay|hotel|resort|for|on|day\s*\d+)\b/gi, '').trim();
+          if (stayQuery.length >= 2) {
+            const targetDay = ensureDayExists(trip, targetDayNum);
+            const geo = await geocodePlaceSmart(stayQuery, '');
+            if (geo) {
+              snapshotHistory(trip, `AI set stay to ${stayQuery} on Day ${targetDay.dayNumber}`);
+              const stayObj = { name: stayQuery, address: geo.address || stayQuery, lat: geo.lat, lng: geo.lng, returnToStay: true };
+              targetDay.stay = { ...stayObj };
+              let propagated = 0;
+              if (targetDay.dayNumber === 1) {
+                trip.days.forEach(d => {
+                  if (d.dayNumber > 1 && (!d.stay || d.stay.inheritedFromDay === 1)) {
+                    d.stay = { ...stayObj, inheritedFromDay: 1 };
+                    propagated++;
+                  }
+                });
+              }
+              reply = `Set **Day ${targetDay.dayNumber} stay** to **${stayQuery}** (${geo.address || `${geo.lat.toFixed(4)}, ${geo.lng.toFixed(4)}`})${propagated ? ` and applied by default to ${propagated} remaining day${propagated === 1 ? '' : 's'}` : ''}.`;
+            } else {
+              reply = `I couldn't find exact coordinates for **"${stayQuery}"**. Open **Edit Stay** on Day ${targetDay.dayNumber} and paste a Google Maps link for accuracy.`;
+            }
+          }
+        }
+        // C) Clear a day ("clear day 2", "empty day 1")
+        else if (/\b(clear|empty|reset)\s+(?:my\s+)?day\s*\d+\b/.test(lower)) {
+          const targetDay = trip.days.find(d => d.dayNumber === targetDayNum);
+          if (targetDay) {
+            snapshotHistory(trip, `Cleared Day ${targetDay.dayNumber}`);
+            const removed = targetDay.places.length;
+            targetDay.places = [];
+            reply = `Cleared **${removed} stops** from **Day ${targetDay.dayNumber}**.`;
+          }
+        }
+        // D) Remove a specific place ("remove Pine Forest", "delete Pykara from day 2")
+        else if (/\b(remove|delete|drop)\b/.test(lower)) {
+          const targetName = text.replace(/^.*\b(?:remove|delete|drop)\s+/i, '').replace(/\s+(?:from|on|in)\s+(?:my\s+)?day\s*\d+.*$/i, '').trim();
+          const tKey = canonicalPlaceKey(targetName);
+          let removedFrom = null;
+          if (tKey.length >= 3) {
+            for (const d of trip.days) {
+              const idx = d.places.findIndex(p => canonicalPlaceKey(p.name).includes(tKey) || tKey.includes(canonicalPlaceKey(p.name)));
+              if (idx >= 0) {
+                const [rem] = d.places.splice(idx, 1);
+                removedFrom = `${rem.name} (Day ${d.dayNumber})`;
+                snapshotHistory(trip, `AI removed ${rem.name}`);
+                break;
+              }
+            }
+          }
+          reply = removedFrom ? `Removed **${removedFrom}** from your itinerary.` : `I couldn't find **"${targetName}"** in your current itinerary.`;
+        }
+        // E) Move a place between days ("move Pykara to day 1")
+        else if (/\bmove\b/.test(lower) && /\bto\s+(?:my\s+)?day\s*\d+\b/.test(lower)) {
+          const mvMatch = text.match(/move\s+(.+?)\s+to\s+(?:my\s+)?day\s*(\d+)/i);
+          if (mvMatch) {
+            const qKey = canonicalPlaceKey(mvMatch[1]);
+            const toDay = ensureDayExists(trip, Number(mvMatch[2]));
+            let moved = null;
+            for (const d of trip.days) {
+              const idx = d.places.findIndex(p => canonicalPlaceKey(p.name).includes(qKey));
+              if (idx >= 0) {
+                const [pl] = d.places.splice(idx, 1);
+                toDay.places.push(pl);
+                moved = `${pl.name} → Day ${toDay.dayNumber}`;
+                snapshotHistory(trip, `AI moved ${pl.name} to Day ${toDay.dayNumber}`);
+                break;
+              }
+            }
+            reply = moved ? `Moved **${moved}**.` : `Couldn't find **"${mvMatch[1].trim()}"** to move.`;
+          }
+        }
+        // F) Single-place live add ("add Ooty Botanical Garden to day 1")
+        else if (wantsAdd) {
+          const singleMatch = text.match(/\b(?:add|put|include|insert)\s+(.+?)(?:\s+(?:to|in|on|for)\s+(?:my\s+)?day\s*\d+|\s*$)/i);
+          const singleName = singleMatch ? singleMatch[1].trim() : '';
+          if (singleName.length >= 3 && !/\b(day|stop|trip|budget|member)\b/i.test(singleName)) {
+            const targetDay = ensureDayExists(trip, targetDayNum);
+            const geo = await geocodePlaceSmart(singleName, defaultCity);
+            const fallbackHub = INDIA_HUBS.find(h => h.name.toLowerCase() === defaultCity.toLowerCase()) || DESTINATIONS[defaultCity] || { lat: 11.41, lng: 76.70 };
+            targetDay.places.push({
+              id: uid('pl'), name: singleName, destinationName: defaultCity || 'Trip',
+              category: (geo && geo.category) || 'Heritage',
+              lat: geo ? geo.lat : fallbackHub.lat, lng: geo ? geo.lng : fallbackHub.lng,
+              visitDurationMin: 60, openingHours: 'Check locally',
+              description: (geo && geo.description) || `Added via AI Planner.`,
+              imageUrl: (geo && geo.imageUrl) || makeLocationPlaceholder(singleName, defaultCity, 'Heritage'),
+              isFallback: !(geo && geo.imageUrl && !geo.isFallback), rating: 4.5, crowdLevel: 'moderate', votes: 1, votedByMe: true, mustVisit: true
+            });
+            snapshotHistory(trip, `AI added ${singleName} to Day ${targetDay.dayNumber}`);
+            state.selectedDay = targetDay.dayNumber;
+            state.centerTab = 'itinerary';
+            reply = `Added **${singleName}** to **Day ${targetDay.dayNumber} (${targetDay.destinationName})**${geo ? '' : ' (approximate pin — edit if needed)'}.`;
+          }
+        }
+        // G) Change trip pace ("moderate pace")
+        else if (/\bmoderate\b/.test(lower)) {
+          snapshotHistory(trip, 'Set travel pace to Moderate');
+          trip.pace = 'Moderate';
+          reply = 'Updated travel pace to **Moderate**.';
+        }
+        // H) Add/set trip days ("add 1 day", "make it 4 days")
+        else if (/\b(add|extend)\s+(\d+)\s+day/.test(lower)) {
+          const n = Math.min(5, Number(lower.match(/\b(?:add|extend)\s+(\d+)\s+day/)[1] || 1));
+          ensureDayExists(trip, trip.days.length + n);
+          snapshotHistory(trip, `Added ${n} day(s)`);
+          reply = `Extended your trip to **${trip.days.length} days**.`;
+        }
+        // I) Summary / distance / time questions
+        else if (/\b(summary|overview|how many|total|distance|km|time|duration|status|stops)\b/.test(lower)) {
+          const totalStops = totalPlacesCount(trip);
+          const totalKm = trip.days.reduce((s, d) => s + computeDayRouteStats(d).km, 0);
+          const staySummary = trip.days[0]?.stay ? `Stay: **${trip.days[0].stay.name}**` : 'No stay set yet';
+          reply = `Your **${trip.days.length}-day ${trip.days[0]?.destinationName || ''}** trip has **${totalStops} stops**, **${totalKm.toFixed(1)} km** estimated route, **${trip.pace}** pace. ${staySummary}.`;
+        }
+        // J) Smart contextual travel fallback
+        else {
+          reply = `I can help with anything on your **${trip.days.length}-day ${defaultCity || 'India'}** trip — paste a list of places to add to any day (e.g. **"add ... to day 2"**), set your stay (**"stay in Coonoor for day 1"**), remove/move stops (**"remove X"**, **"move X to day 1"**), clear a day (**"clear day 2"**), **optimize routes**, **change pace**, or **audit rules**.`;
+        }
       }
 
       trip.chat.push({ role: 'assistant', text: reply });
@@ -3764,38 +4144,127 @@
       const trip = getTrip();
       const day = trip.days.find(d => d.dayNumber === dayNum);
       if (!day) return;
-      const st = day.stay || { name: '', address: '', lat: DESTINATIONS[day.destinationName]?.lat || 11.41, lng: DESTINATIONS[day.destinationName]?.lng || 76.70, returnToStay: true };
+      const existing = day.stay;
+      const st = existing ? { ...existing } : { name: '', address: '', lat: '', lng: '', returnToStay: true };
+      const hasLaterDays = trip.days.some(d => d.dayNumber > dayNum);
+      const defaultApplyAll = (dayNum === 1 && hasLaterDays);
       openModal(`
         <div class="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between">
           <h3 class="text-sm font-bold">Day ${dayNum} Overnight Stay (${escapeHtml(day.destinationName)})</h3>
           <button onclick="closeModal()" class="p-1 rounded-lg hover:bg-slate-100"><i data-lucide="x" class="w-4 h-4"></i></button>
         </div>
         <form id="stay-form" class="p-5 space-y-3 text-xs">
-          <div><label class="font-semibold text-slate-700 block mb-1">Stay Name *</label><input name="name" required value="${escapeHtml(st.name)}" placeholder="e.g. S Ella Residency" class="w-full px-3 py-2 border border-slate-200 rounded-lg" /></div>
-          <div><label class="font-semibold text-slate-700 block mb-1">Address / Area</label><input name="address" value="${escapeHtml(st.address)}" placeholder="e.g. Ooty, Nilgiris" class="w-full px-3 py-2 border border-slate-200 rounded-lg" /></div>
-          <div><label class="font-semibold text-slate-700 block mb-1">Google Maps Link or lat,lng (optional)</label><input name="glink" placeholder="Paste Google Maps URL containing @lat,lng" class="w-full px-3 py-2 border border-slate-200 rounded-lg" /></div>
+          <div>
+            <label class="font-semibold text-slate-700 block mb-1">Stay Name *</label>
+            <input id="stay-name-input" name="name" required value="${escapeHtml(st.name)}" placeholder="e.g. Taj Savoy, or Zostel Coonoor" class="w-full px-3 py-2 border border-slate-200 rounded-lg" />
+          </div>
+          <div>
+            <label class="font-semibold text-slate-700 block mb-1">Exact Stay Location / City / Area</label>
+            <div class="flex gap-1.5">
+              <input id="stay-addr-input" name="address" value="${escapeHtml(st.address)}" placeholder="e.g. Coonoor, Nilgiris (leave blank to search by name)" class="flex-1 min-w-0 px-3 py-2 border border-slate-200 rounded-lg" />
+              <button type="button" id="btn-find-stay-loc" class="px-3 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-semibold shrink-0 transition">Find</button>
+            </div>
+            <p id="stay-geo-status" class="text-[11px] text-slate-500 mt-1">${existing && Number.isFinite(Number(existing.lat)) ? `Pinned at ${Number(existing.lat).toFixed(4)}, ${Number(existing.lng).toFixed(4)}` : 'Exact location is auto-found from your Stay Name or Address when you click Find or Save.'}</p>
+          </div>
+          <div><label class="font-semibold text-slate-700 block mb-1">Google Maps Link or lat,lng (optional)</label><input id="stay-glink-input" name="glink" placeholder="Paste Google Maps URL containing @lat,lng" class="w-full px-3 py-2 border border-slate-200 rounded-lg" /></div>
           <div class="grid grid-cols-2 gap-2">
-            <div><label class="font-semibold text-slate-700 block mb-1">Latitude</label><input name="lat" type="number" step="any" value="${st.lat}" class="w-full px-3 py-2 border border-slate-200 rounded-lg" /></div>
-            <div><label class="font-semibold text-slate-700 block mb-1">Longitude</label><input name="lng" type="number" step="any" value="${st.lng}" class="w-full px-3 py-2 border border-slate-200 rounded-lg" /></div>
+            <div><label class="font-semibold text-slate-700 block mb-1">Latitude (auto-filled)</label><input id="stay-lat-input" name="lat" type="number" step="any" value="${st.lat !== '' && Number.isFinite(Number(st.lat)) ? st.lat : ''}" placeholder="Auto" class="w-full px-3 py-2 border border-slate-200 rounded-lg" /></div>
+            <div><label class="font-semibold text-slate-700 block mb-1">Longitude (auto-filled)</label><input id="stay-lng-input" name="lng" type="number" step="any" value="${st.lng !== '' && Number.isFinite(Number(st.lng)) ? st.lng : ''}" placeholder="Auto" class="w-full px-3 py-2 border border-slate-200 rounded-lg" /></div>
           </div>
           <label class="flex items-center gap-2 pt-1 cursor-pointer"><input type="checkbox" name="returnToStay" ${st.returnToStay !== false ? 'checked' : ''} class="rounded border-slate-300 text-brand-700" /><span>Include return leg to this stay at end of day</span></label>
+          ${hasLaterDays ? `<label class="flex items-center gap-2 cursor-pointer p-2 rounded-lg bg-amberwarm-50 border border-amberwarm-100"><input type="checkbox" name="applyRemaining" ${defaultApplyAll ? 'checked' : ''} class="rounded border-slate-300 text-brand-700" /><span class="font-medium text-amberwarm-900">Use this same stay for remaining days (Day ${dayNum + 1}${trip.days.length > dayNum + 1 ? `–${trip.days.length}` : ''}) — you can edit any day later</span></label>` : ''}
           <div class="pt-2 flex justify-end gap-2">
             <button type="button" onclick="closeModal()" class="px-4 py-2 rounded-lg border border-slate-200 font-semibold">Cancel</button>
-            <button type="submit" class="px-4 py-2 rounded-lg bg-brand-700 text-white font-semibold hover:bg-brand-800">Save Stay</button>
+            <button type="submit" id="btn-save-stay" class="px-4 py-2 rounded-lg bg-brand-700 text-white font-semibold hover:bg-brand-800">Save Stay</button>
           </div>
         </form>`);
-      document.getElementById('stay-form').addEventListener('submit', e => {
+
+      const nameEl = document.getElementById('stay-name-input');
+      const addrEl = document.getElementById('stay-addr-input');
+      const latEl = document.getElementById('stay-lat-input');
+      const lngEl = document.getElementById('stay-lng-input');
+      const statusEl = document.getElementById('stay-geo-status');
+      let manualCoordsChanged = false;
+      latEl.addEventListener('input', () => { manualCoordsChanged = true; });
+      lngEl.addEventListener('input', () => { manualCoordsChanged = true; });
+
+      const lookupStayCoords = async () => {
+        const sName = nameEl.value.trim();
+        const sAddr = addrEl.value.trim();
+        if (!sName && !sAddr) { statusEl.textContent = 'Enter a stay name or area first.'; return null; }
+        statusEl.textContent = 'Finding exact coordinates...';
+        // Try exact address first (e.g. "Coonoor"), then "name, address", then "name" alone!
+        let found = null;
+        if (sName && sAddr) found = await geocodePlaceSmart(`${sName}, ${sAddr}`, '');
+        if (!found && sAddr) found = await geocodePlaceSmart(sAddr, '');
+        if (!found && sName) found = await geocodePlaceSmart(sName, day.destinationName);
+        if (found) {
+          latEl.value = found.lat.toFixed(6);
+          lngEl.value = found.lng.toFixed(6);
+          if (!sAddr && found.address) addrEl.value = found.address;
+          statusEl.textContent = `✓ Found: ${found.address || found.name} (${found.lat.toFixed(4)}, ${found.lng.toFixed(4)})`;
+          statusEl.className = 'text-[11px] text-brand-700 font-medium mt-1';
+        } else {
+          statusEl.textContent = 'Could not auto-find that exact place — paste a Google Maps link or enter coordinates manually.';
+          statusEl.className = 'text-[11px] text-amberwarm-700 mt-1';
+        }
+        return found;
+      };
+
+      document.getElementById('btn-find-stay-loc').addEventListener('click', lookupStayCoords);
+
+      document.getElementById('stay-form').addEventListener('submit', async e => {
         e.preventDefault();
         const fd = new FormData(e.target);
+        const sName = (fd.get('name') || '').trim();
+        const sAddr = (fd.get('address') || '').trim();
+        const applyRemaining = fd.get('applyRemaining') === 'on';
+        const returnToStay = fd.get('returnToStay') === 'on';
+        const saveBtn = document.getElementById('btn-save-stay');
+        saveBtn.disabled = true;
+        saveBtn.textContent = 'Locating & Saving...';
+
         const parsed = parseCoordsFromUrl(fd.get('glink'));
-        const lat = parsed ? parsed.lat : parseFloat(fd.get('lat'));
-        const lng = parsed ? parsed.lng : parseFloat(fd.get('lng'));
-        if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) {
-          showToast('Enter valid latitude and longitude coordinates', 'error'); return;
+        let lat = parsed ? parsed.lat : parseFloat(fd.get('lat'));
+        let lng = parsed ? parsed.lng : parseFloat(fd.get('lng'));
+        let resolvedAddr = sAddr;
+
+        const nameOrAddrChanged = !existing || sName.toLowerCase() !== (existing.name || '').toLowerCase() || sAddr.toLowerCase() !== (existing.address || '').toLowerCase();
+        if (!parsed && (!Number.isFinite(lat) || !Number.isFinite(lng) || (nameOrAddrChanged && !manualCoordsChanged))) {
+          const geo = await lookupStayCoords();
+          if (geo) {
+            lat = geo.lat;
+            lng = geo.lng;
+            if (!resolvedAddr && geo.address) resolvedAddr = geo.address;
+          }
         }
-        snapshotHistory(trip, `Saved stay '${fd.get('name')}' on Day ${dayNum}`);
-        day.stay = { name: fd.get('name').trim(), address: fd.get('address').trim(), lat, lng, returnToStay: fd.get('returnToStay') === 'on' };
-        saveState(); closeModal(); renderAll(); showToast('Stay saved and anchored on map', 'success');
+
+        if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) {
+          saveBtn.disabled = false;
+          saveBtn.textContent = 'Save Stay';
+          showToast('Could not locate stay automatically — please click Find or paste a Google Maps link', 'error');
+          return;
+        }
+
+        snapshotHistory(trip, `Saved stay '${sName}' on Day ${dayNum}`);
+        const stayObj = { name: sName, address: resolvedAddr, lat, lng, returnToStay };
+        day.stay = { ...stayObj };
+
+        let appliedCount = 0;
+        if (applyRemaining) {
+          trip.days.forEach(d => {
+            if (d.dayNumber > dayNum) {
+              // Update days that don't have a custom stay yet OR were already inherited from this day
+              if (!d.stay || d.stay.inheritedFromDay === dayNum) {
+                d.stay = { ...stayObj, inheritedFromDay: dayNum };
+                appliedCount++;
+              }
+            }
+          });
+        }
+
+        saveState(); closeModal(); renderAll();
+        showToast(appliedCount > 0 ? `Stay saved for Day ${dayNum} and applied by default to ${appliedCount} remaining day${appliedCount === 1 ? '' : 's'}` : `Stay saved on Day ${dayNum} at exact coordinates`, 'success');
       });
     }
 
